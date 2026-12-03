@@ -3,6 +3,7 @@ package com.palautog.domainexpansion;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.minecraft.entity.player.PlayerEntity;
@@ -27,6 +28,10 @@ public class DomainExpansion implements ModInitializer {
     public void onInitialize() {
         UseItemCallback.EVENT.register((player, world, hand) -> tryActivate(player, world, hand));
         UseBlockCallback.EVENT.register((player, world, hand, hit) -> tryActivate(player, world, hand));
+
+        // Nobody inside an active domain can break blocks. Players outside still can.
+        PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, be) ->
+                !(world instanceof ServerWorld sw && DomainManager.isInsideDomain(sw, player.getEntityPos())));
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             DomainManager.tick();
