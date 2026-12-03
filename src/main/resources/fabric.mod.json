@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "domainexpansion",
+  "version": "${version}",
+  "name": "Domain Expansion",
+  "description": "Server-side, 100% vanilla-compatible domain arenas built from stamped Heavy Cores.",
+  "authors": ["palautog"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.palautog.domainexpansion.DomainExpansion"]
+  },
+  "depends": {
+    "fabricloader": ">=0.17.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
