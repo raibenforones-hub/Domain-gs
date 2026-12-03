@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": ["ABA", "BHB", "ABA"],
+  "key": {
+    "A": "minecraft:soul_sand",
+    "B": "minecraft:echo_shard",
+    "H": "minecraft:heavy_core"
+  },
+  "result": {
+    "id": "minecraft:heavy_core",
+    "count": 1,
+    "components": {
+      "minecraft:custom_name": {"text": "Domain Core: Embodiment of Perfection", "color": "dark_aqua", "italic": false, "bold": true},
+      "minecraft:lore": [
+        {"text": "The soul laid bare and weakened.", "color": "gray", "italic": false},
+        {"text": "Sneak + Right-click to unleash.", "color": "dark_gray", "italic": false}
+      ],
+      "minecraft:enchantment_glint_override": true,
+      "minecraft:custom_data": {"domain_type": "embodiment_of_perfection"}
+    }
+  }
+}
