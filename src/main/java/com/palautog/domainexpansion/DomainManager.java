@@ -183,4 +183,26 @@ public final class DomainManager {
                     }
 
                     // Hollow dome shell.
-                    for (int dy = 0;
+                    for (int dy = 0; dy <= R; dy++) {
+                        double d2 = hr2 + dy * dy;
+                        if (d2 < inner || d2 > outer) continue;
+                        Block b = Blocks.BLACK_CONCRETE;
+                        if (dy == 12) b = ((dx + dz) & 1) == 0 ? Blocks.SEA_LANTERN : Blocks.SHROOMLIGHT;
+                        else if (dy >= 1 && isRib(dx, dz, hr)) b = Blocks.TINTED_GLASS;
+                        set(center.add(dx, dy, dz), b);
+                    }
+                }
+            }
+
+            // Eight themed pillars around the perimeter, each topped by a light.
+            for (int k = 0; k < 8; k++) {
+                double a = (k + 0.5) * Math.PI / 4;
+                int px = (int) Math.round(13 * Math.cos(a));
+                int pz = (int) Math.round(13 * Math.sin(a));
+                for (int dy = 0; dy <= 6; dy++) set(center.add(px, dy, pz), p.pillar());
+                set(center.add(px, 7, pz), p.cap());
+                set(center.add(px, 8, pz), k % 2 == 0 ? Blocks.SEA_LANTERN : Blocks.SHROOMLIGHT);
+            }
+        }
+    }
+}
