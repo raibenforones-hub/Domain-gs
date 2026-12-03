@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": ["ABA", "BHB", "ABA"],
+  "key": {
+    "A": "minecraft:sculk",
+    "B": "minecraft:phantom_membrane",
+    "H": "minecraft:heavy_core"
+  },
+  "result": {
+    "id": "minecraft:heavy_core",
+    "count": 1,
+    "components": {
+      "minecraft:custom_name": {"text": "Domain Core: Chimera Shadow Garden", "color": "dark_green", "italic": false, "bold": true},
+      "minecraft:lore": [
+        {"text": "Shadows bloom. Light is swallowed.", "color": "gray", "italic": false},
+        {"text": "Sneak + Right-click to unleash.", "color": "dark_gray", "italic": false}
+      ],
+      "minecraft:enchantment_glint_override": true,
+      "minecraft:custom_data": {"domain_type": "chimera_shadow_garden"}
+    }
+  }
+}
