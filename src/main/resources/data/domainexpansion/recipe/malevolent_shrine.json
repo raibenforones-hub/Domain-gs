@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": ["ABA", "BHB", "ABA"],
+  "key": {
+    "A": "minecraft:iron_sword",
+    "B": "minecraft:redstone_block",
+    "H": "minecraft:heavy_core"
+  },
+  "result": {
+    "id": "minecraft:heavy_core",
+    "count": 1,
+    "components": {
+      "minecraft:custom_name": {"text": "Domain Core: Malevolent Shrine", "color": "dark_red", "italic": false, "bold": true},
+      "minecraft:lore": [
+        {"text": "Slashes without end. No escape.", "color": "gray", "italic": false},
+        {"text": "Sneak + Right-click to unleash.", "color": "dark_gray", "italic": false}
+      ],
+      "minecraft:enchantment_glint_override": true,
+      "minecraft:custom_data": {"domain_type": "malevolent_shrine"}
+    }
+  }
+}
