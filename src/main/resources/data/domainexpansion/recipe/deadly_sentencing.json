@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": ["ABA", "BHB", "ABA"],
+  "key": {
+    "A": "minecraft:wither_skeleton_skull",
+    "B": "minecraft:book",
+    "H": "minecraft:heavy_core"
+  },
+  "result": {
+    "id": "minecraft:heavy_core",
+    "count": 1,
+    "components": {
+      "minecraft:custom_name": {"text": "Domain Core: Deadly Sentencing", "color": "dark_gray", "italic": false, "bold": true},
+      "minecraft:lore": [
+        {"text": "The court is now in session.", "color": "gray", "italic": false},
+        {"text": "Sneak + Right-click to unleash.", "color": "dark_gray", "italic": false}
+      ],
+      "minecraft:enchantment_glint_override": true,
+      "minecraft:custom_data": {"domain_type": "deadly_sentencing"}
+    }
+  }
+}
