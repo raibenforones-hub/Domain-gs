@@ -55,7 +55,7 @@ public enum DomainType {
                     fx(StatusEffects.RESISTANCE, 29), fx(StatusEffects.REGENERATION, 29),
                     fx(StatusEffects.SATURATION, 29), fx(StatusEffects.ABSORPTION, 3)),
             fxs(),
-            0f, 0, false, false, Special.NONE,
+            0f, 0, false, false, Special.JACKPOT,
             new Palette(Blocks.QUARTZ_BLOCK, Blocks.RED_CONCRETE, Blocks.QUARTZ_PILLAR,
                     Blocks.GOLD_BLOCK, Blocks.EMERALD_BLOCK)),
 
@@ -64,9 +64,23 @@ public enum DomainType {
             fxs(fx(StatusEffects.WEAKNESS, 2), fx(StatusEffects.NAUSEA, 0)),
             0f, 0, false, false, Special.FANGS,
             new Palette(Blocks.DEEPSLATE_TILES, Blocks.SOUL_SOIL, Blocks.POLISHED_DEEPSLATE,
-                    Blocks.CRYING_OBSIDIAN, Blocks.CHISELED_DEEPSLATE));
+                    Blocks.CRYING_OBSIDIAN, Blocks.CHISELED_DEEPSLATE)),
 
-    public enum Special { NONE, FIREBALLS, FANGS, FLOOD }
+    HANAMI_FLOWER_FIELD("hanami_flower_field", "Hanami's Flower Field", ParticleTypes.CHERRY_LEAVES,
+            fxs(),
+            fxs(),
+            0f, 0, false, false, Special.FLOWERS,
+            new Palette(Blocks.GRASS_BLOCK, Blocks.MOSS_BLOCK, Blocks.OAK_LOG,
+                    Blocks.OAK_LEAVES, Blocks.POPPY)),
+
+    DEADLY_SENTENCING("deadly_sentencing", "Deadly Sentencing", ParticleTypes.SOUL,
+            fxs(),
+            fxs(),
+            0f, 0, false, true, Special.COURT,
+            new Palette(Blocks.POLISHED_DIORITE, Blocks.POLISHED_BLACKSTONE, Blocks.QUARTZ_PILLAR,
+                    Blocks.DARK_OAK_PLANKS, Blocks.DEEPSLATE_BRICKS));
+
+    public enum Special { NONE, FIREBALLS, FANGS, FLOOD, JACKPOT, FLOWERS, COURT }
 
     public record Fx(RegistryEntry<StatusEffect> effect, int amp) {}
     public record Palette(Block floorA, Block floorB, Block pillar, Block cap, Block accent) {}
@@ -97,6 +111,11 @@ public enum DomainType {
         this.affectAll = affectAll;
         this.special = special;
         this.palette = palette;
+    }
+
+    /** Only the classic domains build the black dome. */
+    public boolean hasDome() {
+        return special != Special.JACKPOT && special != Special.FLOWERS && special != Special.COURT;
     }
 
     private static Fx fx(RegistryEntry<StatusEffect> e, int amp) { return new Fx(e, amp); }
