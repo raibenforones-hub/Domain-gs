@@ -1,14 +1,22 @@
 package com.palautog.domainexpansion;
 
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.NbtComponent;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.nbt.NbtCompound;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
@@ -23,18 +31,50 @@ import net.minecraft.world.World;
 
 public class DomainExpansion implements ModInitializer {
     public static final String MOD_ID = "domainexpansion";
+    public static final long COOLDOWN_MS = 30L * 60L * 1000L; // 30 minutes
 
     @Override
     public void onInitialize() {
-        UseItemCallback.EVENT.register((player, world, hand) -> tryActivate(player, world, hand));
-        UseBlockCallback.EVENT.register((player, world, hand, hit) -> tryActivate(player, world, hand));
+        UseItemCallback.EVENT.register((player, world, hand) -> {
+            if (DomainManager.isJudged(player)) return ActionResult.FAIL;
+            return tryActivate(player, world, hand);
+        });
+
+        UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+            if (DomainManager.isJudged(player)) return ActionResult.FAIL;
+            if (player instanceof ServerPlayerEntity sp && DomainManager.handleSignClick(sp, hit.getBlockPos())) {
+                return ActionResult.SUCCESS;
+            }
+            return tryActivate(player, world, hand);
+        });
+
+        // Defendants in Deadly Sentencing cannot interact with anything.
+        AttackBlockCallback.EVENT.register((player, world, hand, pos, direction) ->
+                DomainManager.isJudged(player) ? ActionResult.FAIL : ActionResult.PASS);
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) ->
+                DomainManager.isJudged(player) ? ActionResult.FAIL : ActionResult.PASS);
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hit) ->
+                DomainManager.isJudged(player) ? ActionResult.FAIL : ActionResult.PASS);
+
+        // Defendants neither deal nor take damage.
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
+                !(DomainManager.isJudged(entity)
+                        || (source.getAttacker() != null && DomainManager.isJudged(source.getAttacker()))));
+
+        // Wither from the verdict lasts until death.
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> DomainManager.uncurse(entity));
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            ServerPlayerEntity p = handler.getPlayer();
+            if (p.getCommandTags().contains(DomainManager.CURSE_TAG)) DomainManager.curse(p);
+        });
 
         // Nobody inside an active domain can break blocks. Players outside still can.
         PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, be) ->
-                !(world instanceof ServerWorld sw && DomainManager.isInsideDomain(sw, player.getEntityPos())));
+                !(DomainManager.isJudged(player)
+                        || (world instanceof ServerWorld sw && DomainManager.isInsideDomain(sw, player.getEntityPos()))));
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            DomainManager.tick();
+            DomainManager.tick(server);
             guardMace(server);
         });
         // Restore terrain so a shutdown never leaves domain blocks behind.
@@ -53,14 +93,25 @@ public class DomainExpansion implements ModInitializer {
             return ActionResult.SUCCESS;
         }
 
-        if (DomainManager.isDomainNear(sw, sp.getEntityPos())) {
-            sp.sendMessage(Text.literal("Another domain is already active within "
-                    + (int) DomainManager.MIN_SPACING + " blocks!").formatted(Formatting.RED), true);
+        // Cooldown is stored inside the item, so it survives relogs, drops and chests.
+        NbtComponent data = stack.get(DataComponentTypes.CUSTOM_DATA);
+        NbtCompound nbt = data.copyNbt();
+        long now = System.currentTimeMillis();
+        long until = nbt.getLong("cd_until", 0L);
+
+        if (!player.isCreative() && until > now) {
+            long sec = (until - now + 999) / 1000;
+            sp.sendMessage(Text.literal("Domain Core recharging: "
+                    + String.format("%d:%02d", sec / 60, sec % 60)).formatted(Formatting.RED), true);
             return ActionResult.FAIL;
         }
 
-        if (!player.isCreative()) stack.decrement(1);
         DomainManager.activate(sw, sp, type);
+
+        if (!player.isCreative()) {
+            nbt.putLong("cd_until", now + COOLDOWN_MS);
+            stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
+        }
         return ActionResult.SUCCESS;
     }
 
