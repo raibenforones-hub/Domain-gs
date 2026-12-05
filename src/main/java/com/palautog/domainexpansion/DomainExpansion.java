@@ -45,6 +45,16 @@ public class DomainExpansion implements ModInitializer {
             if (player instanceof ServerPlayerEntity sp && DomainManager.handleSignClick(sp, hit.getBlockPos())) {
                 return ActionResult.SUCCESS;
             }
+
+            // Domain Cores can never be placed as a block.
+            ItemStack held = player.getStackInHand(hand);
+            if (DomainType.fromStack(held) != null && !player.isSneaking()) {
+                // Still let the player open chests, crafting tables and other menus.
+                boolean opensMenu = world.getBlockState(hit.getBlockPos())
+                        .createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                return opensMenu ? ActionResult.PASS : ActionResult.FAIL;
+            }
+
             return tryActivate(player, world, hand);
         });
 
