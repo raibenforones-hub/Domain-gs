@@ -11,27 +11,21 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.component.type.NbtComponent;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.nbt.NbtCompound;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
-import net.minecraft.util.Formatting;
 import net.minecraft.util.Hand;
 import net.minecraft.world.World;
 
 public class DomainExpansion implements ModInitializer {
     public static final String MOD_ID = "domainexpansion";
-    public static final long COOLDOWN_MS = 30L * 60L * 1000L; // 30 minutes
 
     @Override
     public void onInitialize() {
@@ -48,11 +42,19 @@ public class DomainExpansion implements ModInitializer {
 
             // Domain Cores can never be placed as a block.
             ItemStack held = player.getStackInHand(hand);
-            if (DomainType.fromStack(held) != null && !player.isSneaking()) {
-                // Still let the player open chests, crafting tables and other menus.
-                boolean opensMenu = world.getBlockState(hit.getBlockPos())
-                        .createScreenHandlerFactory(world, hit.getBlockPos()) != null;
-                return opensMenu ? ActionResult.PASS : ActionResult.FAIL;
+            if (DomainType.fromStack(held) != null) {
+                if (!player.isSneaking()) {
+                    // Still let the player open chests, crafting tables and other menus.
+                    boolean opensMenu = world.getBlockState(hit.getBlockPos())
+                            .createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                    if (opensMenu) return ActionResult.PASS;
+
+                    // Sync inventory to prevent client-side ghost block/disappearing item desync
+                    if (player instanceof ServerPlayerEntity sp) {
+                        sp.currentScreenHandler.syncState();
+                    }
+                    return ActionResult.FAIL;
+                }
             }
 
             return tryActivate(player, world, hand);
@@ -103,25 +105,10 @@ public class DomainExpansion implements ModInitializer {
             return ActionResult.SUCCESS;
         }
 
-        // Cooldown is stored inside the item, so it survives relogs, drops and chests.
-        NbtComponent data = stack.get(DataComponentTypes.CUSTOM_DATA);
-        NbtCompound nbt = data.copyNbt();
-        long now = System.currentTimeMillis();
-        long until = nbt.getLong("cd_until", 0L);
-
-        if (!player.isCreative() && until > now) {
-            long sec = (until - now + 999) / 1000;
-            sp.sendMessage(Text.literal("Domain Core recharging: "
-                    + String.format("%d:%02d", sec / 60, sec % 60)).formatted(Formatting.RED), true);
-            return ActionResult.FAIL;
-        }
-
         DomainManager.activate(sw, sp, type);
 
-        if (!player.isCreative()) {
-            nbt.putLong("cd_until", now + COOLDOWN_MS);
-            stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
-        }
+        // Sync inventory so the client immediately knows the item wasn't consumed
+        sp.currentScreenHandler.syncState();
         return ActionResult.SUCCESS;
     }
 
@@ -145,3 +132,4 @@ public class DomainExpansion implements ModInitializer {
         }
     }
 }
+
