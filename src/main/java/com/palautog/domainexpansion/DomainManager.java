@@ -20,8 +20,12 @@ import net.minecraft.entity.mob.EvokerFangsEntity;
 import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.mob.Monster;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.particle.ParticleTypes;
+import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.PlayerScreenHandler;
+import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -100,7 +104,7 @@ public final class DomainManager {
             if (!a.casterId.equals(player.getUuid())) return true; // only the caster may click
             if (isGuilty) a.verdict(true);
             else if (isNotGuilty) a.verdict(false);
-            else player.sendMessage(Text.literal("Click GUILTY (left) or NOT GUILTY (right)")
+            else player.sendMessage(Text.literal("Click GUILTY or NOT GUILTY")
                     .formatted(Formatting.GRAY), true);
             return true;
         }
@@ -527,7 +531,16 @@ public final class DomainManager {
             Vec3d s = dock.add(((i % 3) - 1) * 1.0, 0, (((i / 3) % 3) - 1) * 1.0);
             spots.put(e.getUuid(), s);
             JUDGED.put(e.getUuid(), this);
-            e.requestTeleport(s.x, s.y, s.z);
+
+            // Teleport into the dock and turn to face south, toward the verdict signs.
+            if (e instanceof ServerPlayerEntity sp) {
+                sp.networkHandler.requestTeleport(s.x, s.y, s.z, 0f, 0f);
+            } else {
+                e.requestTeleport(s.x, s.y, s.z);
+                e.setYaw(0f);
+                e.setHeadYaw(0f);
+            }
+
             e.setVelocity(Vec3d.ZERO);
             lockJump(e, true);
             if (e instanceof MobEntity m && !m.isAiDisabled()) {
@@ -594,13 +607,30 @@ public final class DomainManager {
             }
         }
 
+        /** Guilty verdict: wipes everything EXCEPT Domain Cores (every slot, cursor and crafting grid). */
         void strip(LivingEntity le) {
             if (le instanceof PlayerEntity p) {
-                p.getInventory().clear();
+                // Hotbar, main inventory, armor slots and offhand.
+                PlayerInventory inv = p.getInventory();
+                for (int i = 0; i < inv.size(); i++) {
+                    if (DomainType.fromStack(inv.getStack(i)) == null) inv.setStack(i, ItemStack.EMPTY);
+                }
+
+                // Item on the cursor and the crafting grid (2x2 inventory or 3x3 table).
+                ScreenHandler h = p.currentScreenHandler;
+                if (DomainType.fromStack(h.getCursorStack()) == null) h.setCursorStack(ItemStack.EMPTY);
+                int inputs = h instanceof CraftingScreenHandler ? 9
+                        : (h instanceof PlayerScreenHandler ? 4 : 0);
+                for (int i = 1; i <= inputs; i++) {
+                    if (DomainType.fromStack(h.getSlot(i).getStack()) == null) {
+                        h.getSlot(i).setStack(ItemStack.EMPTY);
+                    }
+                }
+                h.sendContentUpdates();
             } else {
                 for (EquipmentSlot s : new EquipmentSlot[]{EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
                         EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET}) {
-                    le.equipStack(s, ItemStack.EMPTY);
+                    if (DomainType.fromStack(le.getEquippedStack(s)) == null) le.equipStack(s, ItemStack.EMPTY);
                 }
             }
             world.spawnParticles(ParticleTypes.LARGE_SMOKE, le.getX(), le.getBodyY(0.5), le.getZ(), 30, 0.4, 0.6, 0.4, 0.05);
@@ -635,14 +665,16 @@ public final class DomainManager {
             judge = w;
         }
 
+        /** Signs face NORTH (rotation 8) so the defendants in the dock read the front. Back side is set too. */
         void putSign(BlockPos pos, DyeColor color, String... lines) {
-            put(pos, Blocks.OAK_SIGN.getDefaultState());
+            put(pos, Blocks.OAK_SIGN.getDefaultState().with(Properties.ROTATION, 8));
             if (world.getBlockEntity(pos) instanceof SignBlockEntity sign) {
                 SignText text = new SignText();
                 for (int i = 0; i < lines.length && i < 4; i++) text = text.withMessage(i, Text.literal(lines[i]));
                 text = text.withColor(color).withGlowing(true);
-                sign.setText(text, true);
-                sign.setWaxed(true);
+                sign.setText(text, true);   // front: faces the defendants
+                sign.setText(text, false);  // back: readable by the caster
+                sign.setWaxed(true);        // nobody can edit or dye it
             }
         }
 
@@ -709,12 +741,12 @@ public final class DomainManager {
                 }
             }
 
-            // Verdict signs in front of the caster.
+            // Verdict signs in front of the caster, facing the dock.
             guiltyPos = center.add(-3, 0, -2);
             middlePos = center.add(0, 0, -2);
             notGuiltyPos = center.add(3, 0, -2);
             putSign(guiltyPos, DyeColor.RED, "", "GUILTY", "", "");
-            putSign(middlePos, DyeColor.WHITE, "Click a sign:", "GUILTY", "or", "NOT GUILTY");
+            putSign(middlePos, DyeColor.WHITE, "THE COURT", "decides:", "GUILTY or", "NOT GUILTY");
             putSign(notGuiltyPos, DyeColor.LIME, "", "NOT GUILTY", "", "");
 
             spawnJudge();
