@@ -13,6 +13,8 @@ import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.BundleContentsComponent;
+import net.minecraft.component.type.ContainerComponent;
 import net.minecraft.component.type.NbtComponent;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -236,12 +238,34 @@ public class DomainExpansion implements ModInitializer {
         if (!stack.isEmpty()) p.dropItem(stack, false);
     }
 
-    /** Domain Cores cannot be stored in an Ender Chest. */
+    // ------------------------------------------------------------ ender chest guard
+
+    /** True if the stack is a Domain Core, or holds one inside a shulker box or bundle (any depth). */
+    private static boolean holdsCore(ItemStack s) {
+        if (s == null || s.isEmpty()) return false;
+        if (DomainType.fromStack(s) != null) return true;
+
+        ContainerComponent box = s.get(DataComponentTypes.CONTAINER);
+        if (box != null) {
+            for (ItemStack in : box.iterateNonEmpty()) {
+                if (holdsCore(in)) return true;
+            }
+        }
+        BundleContentsComponent bundle = s.get(DataComponentTypes.BUNDLE_CONTENTS);
+        if (bundle != null) {
+            for (ItemStack in : bundle.iterate()) {
+                if (holdsCore(in)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Domain Cores cannot be stored in an Ender Chest, not even inside shulker boxes or bundles. */
     private static void guardEnderChest(ServerPlayerEntity p) {
         Inventory ec = p.getEnderChestInventory();
         for (int i = 0; i < ec.size(); i++) {
             ItemStack s = ec.getStack(i);
-            if (DomainType.fromStack(s) == null) continue;
+            if (!holdsCore(s)) continue;
             ec.setStack(i, ItemStack.EMPTY);
             ItemStack back = s.copy();
             p.getInventory().insertStack(back);
