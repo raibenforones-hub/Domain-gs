@@ -2,6 +2,7 @@ package com.palautog.domainexpansion;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
@@ -11,21 +12,46 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.NbtComponent;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.nbt.NbtCompound;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.Text;
 import net.minecraft.util.ActionResult;
+import net.minecraft.util.Formatting;
 import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
+import net.minecraft.world.WorldProperties;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 public class DomainExpansion implements ModInitializer {
     public static final String MOD_ID = "domainexpansion";
+    public static final long COOLDOWN_MS = 30L * 60L * 1000L; // 30 minutes
+    private static final String KEPT_KEY = "kept_slot";
+
+    /** Core item entities in the world, so they can be rescued from the void. */
+    private static final Map<ItemEntity, ServerWorld> CORE_ITEMS = new IdentityHashMap<>();
+    /** Cores that did not fit in the ender chest at death (rare). */
+    private static final Map<UUID, List<ItemStack>> OVERFLOW = new HashMap<>();
 
     @Override
     public void onInitialize() {
@@ -42,19 +68,11 @@ public class DomainExpansion implements ModInitializer {
 
             // Domain Cores can never be placed as a block.
             ItemStack held = player.getStackInHand(hand);
-            if (DomainType.fromStack(held) != null) {
-                if (!player.isSneaking()) {
-                    // Still let the player open chests, crafting tables and other menus.
-                    boolean opensMenu = world.getBlockState(hit.getBlockPos())
-                            .createScreenHandlerFactory(world, hit.getBlockPos()) != null;
-                    if (opensMenu) return ActionResult.PASS;
-
-                    // Sync inventory to prevent client-side ghost block/disappearing item desync
-                    if (player instanceof ServerPlayerEntity sp) {
-                        sp.currentScreenHandler.syncState();
-                    }
-                    return ActionResult.FAIL;
-                }
+            if (DomainType.fromStack(held) != null && !player.isSneaking()) {
+                // Still let the player open chests, crafting tables and other menus.
+                boolean opensMenu = world.getBlockState(hit.getBlockPos())
+                        .createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                return opensMenu ? ActionResult.PASS : ActionResult.FAIL;
             }
 
             return tryActivate(player, world, hand);
@@ -73,11 +91,29 @@ public class DomainExpansion implements ModInitializer {
                 !(DomainManager.isJudged(entity)
                         || (source.getAttacker() != null && DomainManager.isJudged(source.getAttacker()))));
 
+        // Players keep their Domain Cores when they die (cooldown unchanged).
+        ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
+            if (entity instanceof ServerPlayerEntity p) keepCores(p);
+            return true;
+        });
+
         // Wither from the verdict lasts until death.
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> DomainManager.uncurse(entity));
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             ServerPlayerEntity p = handler.getPlayer();
             if (p.getCommandTags().contains(DomainManager.CURSE_TAG)) DomainManager.curse(p);
+        });
+
+        // Dropped Domain Cores: fireproof, never despawn, rescued from the void.
+        ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+            if (entity instanceof ItemEntity ie && DomainType.fromStack(ie.getStack()) != null) {
+                ie.setInvulnerable(true);
+                ie.setNeverDespawn();
+                CORE_ITEMS.put(ie, world);
+            }
+        });
+        ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> {
+            if (entity instanceof ItemEntity ie) CORE_ITEMS.remove(ie);
         });
 
         // Nobody inside an active domain can break blocks. Players outside still can.
@@ -88,6 +124,12 @@ public class DomainExpansion implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             DomainManager.tick(server);
             guardMace(server);
+            for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+                if (!p.isAlive()) continue;
+                restoreCores(p);
+                guardEnderChest(p);
+            }
+            rescueFromVoid(server);
         });
         // Restore terrain so a shutdown never leaves domain blocks behind.
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> DomainManager.endAll());
@@ -105,12 +147,139 @@ public class DomainExpansion implements ModInitializer {
             return ActionResult.SUCCESS;
         }
 
+        // 30-minute cooldown, stored inside the item: it survives relogs, drops, chests and death.
+        // It applies to EVERYONE, including creative mode.
+        NbtComponent data = stack.get(DataComponentTypes.CUSTOM_DATA);
+        NbtCompound nbt = data.copyNbt();
+        long now = System.currentTimeMillis();
+        long until = nbt.getLong("cd_until", 0L);
+
+        if (until > now) {
+            long sec = (until - now + 999) / 1000;
+            sp.sendMessage(Text.literal("Domain Core recharging: "
+                    + String.format("%d:%02d", sec / 60, sec % 60)).formatted(Formatting.RED), true);
+            return ActionResult.FAIL;
+        }
+
         DomainManager.activate(sw, sp, type);
 
-        // Sync inventory so the client immediately knows the item wasn't consumed
-        sp.currentScreenHandler.syncState();
+        // Start the cooldown.
+        nbt.putLong("cd_until", now + COOLDOWN_MS);
+        stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
         return ActionResult.SUCCESS;
     }
+
+    // ------------------------------------------------------------- keep on death
+
+    /** Parks the player's cores (with their slot) so they do not drop when the player dies. */
+    private static void keepCores(ServerPlayerEntity p) {
+        PlayerInventory inv = p.getInventory();
+        for (int i = 0; i < inv.size(); i++) {
+            ItemStack s = inv.getStack(i);
+            if (DomainType.fromStack(s) == null) continue;
+            store(p, i, s.copy());
+            inv.setStack(i, ItemStack.EMPTY);
+        }
+
+        ScreenHandler h = p.currentScreenHandler;
+        ItemStack cursor = h.getCursorStack();
+        if (DomainType.fromStack(cursor) != null) {
+            store(p, -1, cursor.copy());
+            h.setCursorStack(ItemStack.EMPTY);
+        }
+
+        int inputs = h instanceof CraftingScreenHandler ? 9 : (h instanceof PlayerScreenHandler ? 4 : 0);
+        for (int i = 1; i <= inputs; i++) {
+            ItemStack s = h.getSlot(i).getStack();
+            if (DomainType.fromStack(s) == null) continue;
+            store(p, -1, s.copy());
+            h.getSlot(i).setStack(ItemStack.EMPTY);
+        }
+    }
+
+    private static void store(ServerPlayerEntity p, int slot, ItemStack stack) {
+        NbtCompound n = stack.get(DataComponentTypes.CUSTOM_DATA).copyNbt();
+        n.putInt(KEPT_KEY, slot);
+        stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(n));
+        ItemStack rest = p.getEnderChestInventory().addStack(stack);
+        if (!rest.isEmpty()) OVERFLOW.computeIfAbsent(p.getUuid(), k -> new ArrayList<>()).add(rest);
+    }
+
+    /** Gives parked cores back to the same slots once the player is alive again. */
+    private static void restoreCores(ServerPlayerEntity p) {
+        Inventory ec = p.getEnderChestInventory();
+        for (int i = 0; i < ec.size(); i++) {
+            ItemStack s = ec.getStack(i);
+            if (DomainType.fromStack(s) == null) continue;
+            if (!s.get(DataComponentTypes.CUSTOM_DATA).copyNbt().contains(KEPT_KEY)) continue;
+            ec.setStack(i, ItemStack.EMPTY);
+            giveBack(p, s.copy());
+        }
+        List<ItemStack> extra = OVERFLOW.remove(p.getUuid());
+        if (extra != null) {
+            for (ItemStack s : extra) giveBack(p, s);
+        }
+    }
+
+    private static void giveBack(ServerPlayerEntity p, ItemStack stack) {
+        NbtCompound n = stack.get(DataComponentTypes.CUSTOM_DATA).copyNbt();
+        int slot = n.getInt(KEPT_KEY, -1);
+        n.remove(KEPT_KEY);
+        stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(n));
+
+        PlayerInventory inv = p.getInventory();
+        if (slot >= 0 && slot < inv.size() && inv.getStack(slot).isEmpty()) {
+            inv.setStack(slot, stack);
+            return;
+        }
+        inv.insertStack(stack);
+        if (!stack.isEmpty()) p.dropItem(stack, false);
+    }
+
+    /** Domain Cores cannot be stored in an Ender Chest. */
+    private static void guardEnderChest(ServerPlayerEntity p) {
+        Inventory ec = p.getEnderChestInventory();
+        for (int i = 0; i < ec.size(); i++) {
+            ItemStack s = ec.getStack(i);
+            if (DomainType.fromStack(s) == null) continue;
+            ec.setStack(i, ItemStack.EMPTY);
+            ItemStack back = s.copy();
+            p.getInventory().insertStack(back);
+            if (!back.isEmpty()) p.dropItem(back, false);
+            p.sendMessage(Text.literal("Domain Cores can't be stored in an Ender Chest.")
+                    .formatted(Formatting.RED), true);
+        }
+    }
+
+    // ------------------------------------------------------------------- void
+
+    /** A core that falls into the void reappears at the world spawn. */
+    private static void rescueFromVoid(MinecraftServer server) {
+        if (CORE_ITEMS.isEmpty()) return;
+        for (Map.Entry<ItemEntity, ServerWorld> en : new ArrayList<>(CORE_ITEMS.entrySet())) {
+            ItemEntity ie = en.getKey();
+            ServerWorld w = en.getValue();
+            if (ie.isRemoved()) {
+                CORE_ITEMS.remove(ie);
+                continue;
+            }
+            if (ie.getY() >= w.getBottomY() - 4) continue;
+
+            WorldProperties.SpawnPoint spawn = server.getOverworld().getLevelProperties().getSpawnPoint();
+            ServerWorld target = server.getWorld(spawn.getDimension());
+            if (target == null) target = server.getOverworld();
+            BlockPos pos = spawn.getPos();
+
+            ItemEntity moved = new ItemEntity(target, pos.getX() + 0.5, pos.getY() + 1.0, pos.getZ() + 0.5,
+                    ie.getStack().copy());
+            moved.setVelocity(Vec3d.ZERO);
+            CORE_ITEMS.remove(ie);
+            ie.discard();
+            target.spawnEntity(moved);
+        }
+    }
+
+    // ------------------------------------------------------------------- mace
 
     /** Stops stamped Domain Cores from being turned into a Mace (2x2 and 3x3 crafting grids). */
     private static void guardMace(MinecraftServer server) {
@@ -132,4 +301,3 @@ public class DomainExpansion implements ModInitializer {
         }
     }
 }
-
