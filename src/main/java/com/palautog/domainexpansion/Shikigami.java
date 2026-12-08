@@ -135,6 +135,9 @@ public final class Shikigami {
         int tongueLeft;
         LivingEntity tongueTarget;
         boolean swungBefore;
+        Vec3d wanderGoal;
+        long wanderUntil;
+        long now;
 
         Summon(MobEntity mob, ServerWorld world, UUID owner, Kind kind, long expMs) {
             this.mob = mob;
@@ -556,17 +559,46 @@ public final class Shikigami {
         return t.damage(s.world, s.world.getDamageSources().mobAttack(s.mob), dmg);
     }
 
+    private static void goTo(Summon s, Vec3d goal, double speed) {
+        if (flier(s.kind)) fly(s.mob, goal.add(0, 2, 0), speed);
+        else walk(s, goal, speed);
+    }
+
+    /** Idle movement: pick a random spot near the base position and walk or fly there. Never stands still. */
+    private static void wander(Summon s, Vec3d base, double speed) {
+        MobEntity m = s.mob;
+        if (s.wanderGoal == null || s.now >= s.wanderUntil || m.getEntityPos().distanceTo(s.wanderGoal) < 1.0) {
+            double a = s.world.random.nextDouble() * Math.PI * 2.0;
+            double r = 1.5 + s.world.random.nextDouble() * 3.5;
+            s.wanderGoal = base.add(Math.cos(a) * r, 0, Math.sin(a) * r);
+            s.wanderUntil = s.now + 40 + s.world.random.nextInt(60);
+        }
+        goTo(s, s.wanderGoal, speed * 0.6);
+    }
+
+    /** Stay with the owner: run to them when far away, wander around them when close. */
     private static void follow(Summon s, double speed) {
         ServerPlayerEntity o = owner(s);
-        if (o == null) return;
         MobEntity m = s.mob;
+        if (o == null) {
+            wander(s, m.getEntityPos(), speed);
+            return;
+        }
         double d = m.getEntityPos().distanceTo(o.getEntityPos());
         if (d > 40) {
             m.requestTeleport(o.getX(), o.getY(), o.getZ());
-        } else if (d > 6) {
-            if (flier(s.kind)) fly(m, o.getEntityPos().add(0, 3, 0), speed);
-            else walk(s, o.getEntityPos(), speed);
+            s.wanderGoal = null;
+        } else if (d > 7) {
+            s.wanderGoal = null;
+            goTo(s, o.getEntityPos(), speed);
+        } else {
+            wander(s, o.getEntityPos(), speed);
         }
+    }
+
+    /** Free roaming that is not tied to the owner (used by Mahoraga). */
+    private static void roam(Summon s, double speed) {
+        wander(s, s.mob.getEntityPos(), speed);
     }
 
     /** Lightning at the ground under an x/z position. Visual bolt, damage only to enemies. */
@@ -659,6 +691,7 @@ public final class Shikigami {
                 if (h > s.lastHealth + 0.001f) m.setHealth(s.lastHealth);
                 else s.lastHealth = h;
             }
+            s.now = gt;
             if (gt % 20 == 0) periodic(s);
             ai(s, gt);
         }
@@ -751,7 +784,7 @@ public final class Shikigami {
                     if (close(m, t, 2.2) && ready(s, gt, 12)) hit(s, t, 10f); // never targets the owner
                 } else follow(s, 0.26);
             }
-            case GREAT_GUARDIAN -> follow(s, 0.08);
+            case GREAT_GUARDIAN -> follow(s, 0.1);
             case TOAD -> {
                 if (s.tongueLeft > 0) {
                     tongue(s);
@@ -785,7 +818,7 @@ public final class Shikigami {
                 } else follow(s, 0.3);
             }
             case ROUND_TRADER -> follow(s, 0.1);
-            case BILLYBERT -> { } // does nothing at all
+            case BILLYBERT -> follow(s, 0.12); // moves around, but has no powers at all
             case MAHORAGA -> {
                 if (t != null) {
                     walk(s, t.getEntityPos(), 0.36); // Speed 2
@@ -793,7 +826,7 @@ public final class Shikigami {
                         s.world.sendEntityStatus(m, (byte) 4);
                         hit(s, t, 30f);
                     }
-                }
+                } else roam(s, 0.25);
             }
         }
     }
@@ -804,7 +837,6 @@ public final class Shikigami {
         s.tongueTarget = t;
         if (s.mob instanceof FrogEntity f) {
             f.setPose(EntityPose.USING_TONGUE);
-            f.setTongueTarget(t);
         }
         hit(s, t, 2f);
         giveVictim(s, t, StatusEffects.SLOWNESS, 400, 1); // Slowness for 20 seconds
@@ -821,12 +853,11 @@ public final class Shikigami {
             Vec3d to = m.getEntityPos().subtract(t.getEntityPos());
             face(m, -to.x, -to.z);
             if (to.length() > 1.8) {
-                t.setVelocity(t.getVelocity().add(to.normalize().multiply(0.14)));
-                t.velocityModified = true;
+                Vec3d pull = to.normalize().multiply(0.14);
+                t.addVelocity(pull.x, pull.y, pull.z);
             }
         } else {
             if (m instanceof FrogEntity f) {
-                f.clearTongueTarget();
                 f.setPose(EntityPose.STANDING);
             }
             s.tongueTarget = null;
