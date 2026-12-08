@@ -12,6 +12,9 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.BundleContentsComponent;
 import net.minecraft.component.type.ContainerComponent;
@@ -57,8 +60,12 @@ public class DomainExpansion implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        Shikigami.init();
+
         UseItemCallback.EVENT.register((player, world, hand) -> {
             if (DomainManager.isJudged(player)) return ActionResult.FAIL;
+            // Shikigami eggs never run vanilla spawning (e.g. when aimed at water).
+            if (Shikigami.isEgg(player.getStackInHand(hand))) return ActionResult.FAIL;
             return tryActivate(player, world, hand);
         });
 
@@ -68,8 +75,26 @@ public class DomainExpansion implements ModInitializer {
                 return ActionResult.SUCCESS;
             }
 
-            // Domain Cores can never be placed as a block.
             ItemStack held = player.getStackInHand(hand);
+
+            // Shikigami eggs: summon instead of vanilla spawning. Never on spawners or dispensers.
+            if (Shikigami.isEgg(held)) {
+                BlockState state = world.getBlockState(hit.getBlockPos());
+                boolean opensMenu = state.createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                if (opensMenu && !player.isSneaking()) return ActionResult.PASS;
+                Block b = state.getBlock();
+                if (b == Blocks.SPAWNER || b == Blocks.TRIAL_SPAWNER
+                        || b == Blocks.DISPENSER || b == Blocks.DROPPER) {
+                    return ActionResult.FAIL;
+                }
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    Vec3d at = Vec3d.ofBottomCenter(hit.getBlockPos().offset(hit.getSide()));
+                    Shikigami.useEgg(sw, sp, held, at);
+                }
+                return ActionResult.SUCCESS;
+            }
+
+            // Domain Cores can never be placed as a block.
             if (DomainType.fromStack(held) != null && !player.isSneaking()) {
                 // Still let the player open chests, crafting tables and other menus.
                 boolean opensMenu = world.getBlockState(hit.getBlockPos())
@@ -93,9 +118,13 @@ public class DomainExpansion implements ModInitializer {
                 !(DomainManager.isJudged(entity)
                         || (source.getAttacker() != null && DomainManager.isJudged(source.getAttacker()))));
 
-        // Players keep their Domain Cores when they die (cooldown unchanged).
         ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
-            if (entity instanceof ServerPlayerEntity p) keepCores(p);
+            // Shikigami never drop items or XP.
+            if (Shikigami.interceptDeath(entity)) return false;
+            if (entity instanceof ServerPlayerEntity p) {
+                Shikigami.clearEggs(p); // unspawned eggs are deleted; summoned Shikigami keep living
+                keepCores(p);           // Domain Cores are kept (cooldown unchanged)
+            }
             return true;
         });
 
@@ -106,8 +135,9 @@ public class DomainExpansion implements ModInitializer {
             if (p.getCommandTags().contains(DomainManager.CURSE_TAG)) DomainManager.curse(p);
         });
 
-        // Dropped Domain Cores: fireproof, never despawn, rescued from the void.
+        // Dropped Domain Cores: fireproof, never despawn, rescued from the void. Also tracks Shikigami.
         ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+            Shikigami.onLoad(entity, world);
             if (entity instanceof ItemEntity ie && DomainType.fromStack(ie.getStack()) != null) {
                 ie.setInvulnerable(true);
                 ie.setNeverDespawn();
@@ -115,6 +145,7 @@ public class DomainExpansion implements ModInitializer {
             }
         });
         ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> {
+            Shikigami.onUnload(entity);
             if (entity instanceof ItemEntity ie) CORE_ITEMS.remove(ie);
         });
 
@@ -125,6 +156,7 @@ public class DomainExpansion implements ModInitializer {
 
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             DomainManager.tick(server);
+            Shikigami.tick(server);
             guardMace(server);
             for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
                 if (!p.isAlive()) continue;
@@ -149,7 +181,7 @@ public class DomainExpansion implements ModInitializer {
             return ActionResult.SUCCESS;
         }
 
-        // 30-minute cooldown, stored inside the item: it survives relogs, drops, chests and death.
+        // Cooldown is stored inside the item: it survives relogs, drops, chests and death.
         // It applies to EVERYONE, including creative mode.
         NbtComponent data = stack.get(DataComponentTypes.CUSTOM_DATA);
         NbtCompound nbt = data.copyNbt();
@@ -165,8 +197,12 @@ public class DomainExpansion implements ModInitializer {
 
         DomainManager.activate(sw, sp, type);
 
-        // Start the cooldown.
-        nbt.putLong("cd_until", now + COOLDOWN_MS);
+        // Chimera Shadow Garden also hands out the next Shikigami egg and sets its own cooldown
+        // (30 minutes, then 40 minutes from the 11th pop onward).
+        long cooldown = COOLDOWN_MS;
+        if (type == DomainType.CHIMERA_SHADOW_GARDEN) cooldown = Shikigami.onChimeraPop(sp, sw);
+
+        nbt.putLong("cd_until", now + cooldown);
         stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
         return ActionResult.SUCCESS;
     }
@@ -260,17 +296,26 @@ public class DomainExpansion implements ModInitializer {
         return false;
     }
 
-    /** Domain Cores cannot be stored in an Ender Chest, not even inside shulker boxes or bundles. */
+    /**
+     * Domain Cores and Shikigami eggs cannot be stored in an Ender Chest, not even inside shulker boxes
+     * or bundles. A loose egg is deleted; a core or a container holding either goes back to the player.
+     */
     private static void guardEnderChest(ServerPlayerEntity p) {
         Inventory ec = p.getEnderChestInventory();
         for (int i = 0; i < ec.size(); i++) {
             ItemStack s = ec.getStack(i);
-            if (!holdsCore(s)) continue;
+            if (Shikigami.isEgg(s)) {
+                ec.setStack(i, ItemStack.EMPTY);
+                p.sendMessage(Text.literal("Shikigami eggs can't be stored in an Ender Chest.")
+                        .formatted(Formatting.RED), true);
+                continue;
+            }
+            if (!holdsCore(s) && !Shikigami.holdsEgg(s)) continue;
             ec.setStack(i, ItemStack.EMPTY);
             ItemStack back = s.copy();
             p.getInventory().insertStack(back);
             if (!back.isEmpty()) p.dropItem(back, false);
-            p.sendMessage(Text.literal("Domain Cores can't be stored in an Ender Chest.")
+            p.sendMessage(Text.literal("Domain Cores and Shikigami eggs can't be stored in an Ender Chest.")
                     .formatted(Formatting.RED), true);
         }
     }
