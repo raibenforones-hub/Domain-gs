@@ -209,8 +209,7 @@ public final class ShrineBlades {
         return e.isAlive()
                 && !e.getUuid().equals(t.owner)
                 && !(e instanceof ArmorStandEntity)
-                && !e.isSpectator()
-                && !Shikigami.isOwnedBy(e, t.owner);
+                && !e.isSpectator();
     }
 
     private static void dismantleSlash(Task t, double dist) {
