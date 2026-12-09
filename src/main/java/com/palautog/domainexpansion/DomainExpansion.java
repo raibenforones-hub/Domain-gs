@@ -66,6 +66,13 @@ public class DomainExpansion implements ModInitializer {
             if (DomainManager.isJudged(player)) return ActionResult.FAIL;
             // Shikigami eggs never run vanilla spawning (e.g. when aimed at water).
             if (Shikigami.isEgg(player.getStackInHand(hand))) return ActionResult.FAIL;
+            if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                ItemStack held = player.getStackInHand(hand);
+                if (ShrineBlades.isBlade(held)) {
+                    ShrineBlades.useBlade(sw, sp, held);
+                    return ActionResult.SUCCESS;
+                }
+            }
             return tryActivate(player, world, hand);
         });
 
@@ -76,6 +83,13 @@ public class DomainExpansion implements ModInitializer {
             }
 
             ItemStack held = player.getStackInHand(hand);
+
+            if (ShrineBlades.isBlade(held)) {
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    ShrineBlades.useBlade(sw, sp, held);
+                }
+                return ActionResult.SUCCESS;
+            }
 
             // Shikigami eggs: summon instead of vanilla spawning. Never on spawners or dispensers.
             if (Shikigami.isEgg(held)) {
@@ -130,6 +144,7 @@ public class DomainExpansion implements ModInitializer {
             if (Shikigami.interceptDeath(entity)) return false;
             if (entity instanceof ServerPlayerEntity p) {
                 Shikigami.clearEggs(p); // unspawned eggs are deleted; summoned Shikigami keep living
+                ShrineBlades.clearBlades(p);
                 keepCores(p);           // Domain Cores are kept (cooldown unchanged)
             }
             return true;
@@ -164,6 +179,7 @@ public class DomainExpansion implements ModInitializer {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             DomainManager.tick(server);
             Shikigami.tick(server);
+            ShrineBlades.tick(server);
             guardMace(server);
             for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
                 if (!p.isAlive()) continue;
@@ -203,6 +219,10 @@ public class DomainExpansion implements ModInitializer {
         }
 
         DomainManager.activate(sw, sp, type);
+
+        if (type == DomainType.MALEVOLENT_SHRINE) {
+            ShrineBlades.onPop(sp, sw);
+        }
 
         // Chimera Shadow Garden also hands out the next Shikigami egg and sets its own cooldown
         // (30 minutes, then 40 minutes from the 11th pop onward).
@@ -304,25 +324,25 @@ public class DomainExpansion implements ModInitializer {
     }
 
     /**
-     * Domain Cores and Shikigami eggs cannot be stored in an Ender Chest, not even inside shulker boxes
-     * or bundles. A loose egg is deleted; a core or a container holding either goes back to the player.
+     * Domain Cores, Shikigami eggs, and Shrine Blades cannot be stored in an Ender Chest,
+     * not even inside shulker boxes or bundles.
      */
     private static void guardEnderChest(ServerPlayerEntity p) {
         Inventory ec = p.getEnderChestInventory();
         for (int i = 0; i < ec.size(); i++) {
             ItemStack s = ec.getStack(i);
-            if (Shikigami.isEgg(s)) {
+            if (Shikigami.isEgg(s) || ShrineBlades.isBlade(s)) {
                 ec.setStack(i, ItemStack.EMPTY);
-                p.sendMessage(Text.literal("Shikigami eggs can't be stored in an Ender Chest.")
+                p.sendMessage(Text.literal("Shikigami eggs and Shrine blades can't be stored in an Ender Chest.")
                         .formatted(Formatting.RED), true);
                 continue;
             }
-            if (!holdsCore(s) && !Shikigami.holdsEgg(s)) continue;
+            if (!holdsCore(s) && !Shikigami.holdsEgg(s) && !ShrineBlades.holdsBlade(s)) continue;
             ec.setStack(i, ItemStack.EMPTY);
             ItemStack back = s.copy();
             p.getInventory().insertStack(back);
             if (!back.isEmpty()) p.dropItem(back, false);
-            p.sendMessage(Text.literal("Domain Cores and Shikigami eggs can't be stored in an Ender Chest.")
+            p.sendMessage(Text.literal("Domain Cores, Shikigami eggs, and Shrine blades can't be stored in an Ender Chest.")
                     .formatted(Formatting.RED), true);
         }
     }
