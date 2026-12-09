@@ -551,7 +551,7 @@ public final class DomainManager {
         }
 
         void enforce() {
-            Iterator<Map.Entry<UUID, Vec3d>> it = spots.entrySet().iterator();
+            Iterator> it = spots.entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<UUID, Vec3d> en = it.next();
                 Entity e = world.getEntity(en.getKey());
@@ -815,6 +815,76 @@ public final class DomainManager {
             }
         }
 
+        void buildMalevolentShrine() {
+            // Floating hanging base below the shrine core.
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    int dist = Math.abs(dx) + Math.abs(dz);
+                    if (dist <= 2) set(center.add(dx, 3, dz), Blocks.RED_NETHER_BRICKS);
+                    if (dist <= 1) set(center.add(dx, 2, dz), Blocks.NETHER_WART_BLOCK);
+                }
+            }
+            set(center.add(0, 1, 0), Blocks.RED_NETHER_BRICKS);
+            set(center.add(0, 0, 0), Blocks.NETHER_WART_BLOCK);
+
+            // Central maw with bone/quartz teeth around a glowing blue/purple core.
+            for (int dy = 4; dy <= 8; dy++) {
+                for (int dx = -3; dx <= 3; dx++) {
+                    for (int dz = -3; dz <= 3; dz++) {
+                        double r2 = dx * dx + dz * dz;
+                        if (r2 > 9.5) continue;
+
+                        boolean outerRing = r2 >= 5.0;
+                        boolean coreZone = Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && dy >= 5 && dy <= 7;
+                        boolean tooth = outerRing && ((Math.abs(dx) + Math.abs(dz) + dy) % 2 == 0);
+
+                        if (coreZone) {
+                            set(center.add(dx, dy, dz),
+                                    (dx == 0 && dz == 0 && dy == 6) ? Blocks.SEA_LANTERN : Blocks.BLUE_CONCRETE);
+                        } else if (tooth) {
+                            set(center.add(dx, dy, dz), Blocks.BONE_BLOCK);
+                        } else if (outerRing) {
+                            set(center.add(dx, dy, dz), Blocks.RED_NETHER_BRICKS);
+                        }
+                    }
+                }
+            }
+
+            // Tiered dark pagoda roof above the maw.
+            for (int dx = -5; dx <= 5; dx++) {
+                for (int dz = -5; dz <= 5; dz++) {
+                    int cheb = Math.max(Math.abs(dx), Math.abs(dz));
+                    if (cheb == 5) {
+                        set(center.add(dx, 9, dz), Blocks.RED_NETHER_BRICKS);
+                    } else if (cheb == 4) {
+                        set(center.add(dx, 9, dz), Blocks.DEEPSLATE_TILES);
+                        set(center.add(dx, 10, dz), Blocks.POLISHED_BLACKSTONE_BRICKS);
+                    } else if (cheb <= 3) {
+                        set(center.add(dx, 10, dz), Blocks.DEEPSLATE_TILES);
+                        if (cheb <= 2) set(center.add(dx, 11, dz), Blocks.POLISHED_BLACKSTONE_BRICKS);
+                    }
+                }
+            }
+            // Roof crest & bone accent.
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    set(center.add(dx, 12, dz), Blocks.RED_NETHER_BRICKS);
+                }
+            }
+            set(center.add(0, 11, 4), Blocks.BONE_BLOCK);
+            set(center.add(0, 11, -4), Blocks.BONE_BLOCK);
+
+            // Sweeping curved horns rising from the sides/back.
+            int[][] hornOffsets = {
+                    {-4, 10, 0}, {-5, 11, 0}, {-6, 12, 1}, {-6, 13, 2},
+                    {4, 10, 0},  {5, 11, 0},  {6, 12, 1},  {6, 13, 2},
+                    {0, 12, -4}, {0, 13, -5}, {0, 14, -6}
+            };
+            for (int[] h : hornOffsets) {
+                set(center.add(h[0], h[1], h[2]), Blocks.RED_NETHER_BRICKS);
+            }
+        }
+
         void build() {
             if (type.special == DomainType.Special.FLOWERS) {
                 buildFlowers();
@@ -871,6 +941,7 @@ public final class DomainManager {
                 set(center.add(px, 8, pz), k % 2 == 0 ? Blocks.SEA_LANTERN : Blocks.SHROOMLIGHT);
             }
 
+            if (type == DomainType.MALEVOLENT_SHRINE) buildMalevolentShrine();
             if (type.special == DomainType.Special.FLOOD) flood();
         }
     }
