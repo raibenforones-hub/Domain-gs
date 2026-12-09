@@ -265,6 +265,9 @@ public final class DomainManager {
         int age;
         int endAt = DURATION_TICKS;
 
+        // Captivating Skandha (Weakness 255 until domain ends)
+        final Set<UUID> skandhaWeakened = new HashSet<>();
+
         // Hanami
         final Set<UUID> jumpLocked = new HashSet<>();
         final Set<UUID> afflicted = new HashSet<>();
@@ -333,10 +336,32 @@ public final class DomainManager {
                 world.spawnParticles(type.particle, origin.x, origin.y + 4, origin.z, 30, 8, 4, 8, 0.02);
             }
 
+            boolean skandhaNow = type.special == DomainType.Special.FLOOD && age % 10 == 0;
             boolean slashNow = type.slashDamage > 0 && age % type.slashInterval == 0;
             boolean fangsNow = type.special == DomainType.Special.FANGS && age % 30 == 0;
-            boolean needFoes = age % 20 == 0 || (type.ignite && age % 10 == 0) || slashNow || fangsNow;
+            boolean needFoes = age % 20 == 0 || (type.ignite && age % 10 == 0) || slashNow || fangsNow || skandhaNow;
             List<LivingEntity> foes = needFoes ? foes(caster) : List.of();
+
+            if (skandhaNow) {
+                int remainingDuration = Math.max(20, endAt - age + 20);
+                Set<UUID> currentIds = new HashSet<>();
+                for (LivingEntity e : foes) {
+                    currentIds.add(e.getUuid());
+                    e.addStatusEffect(new StatusEffectInstance(
+                            StatusEffects.WEAKNESS, remainingDuration, 254, true, false, true));
+                    skandhaWeakened.add(e.getUuid());
+                }
+                Iterator<UUID> wIt = skandhaWeakened.iterator();
+                while (wIt.hasNext()) {
+                    UUID id = wIt.next();
+                    if (currentIds.contains(id)) continue;
+                    Entity ent = world.getEntity(id);
+                    if (ent instanceof LivingEntity le) {
+                        le.removeStatusEffect(StatusEffects.WEAKNESS);
+                    }
+                    wIt.remove();
+                }
+            }
 
             // Status effects (refreshed every second).
             if (age % 20 == 0) {
@@ -759,6 +784,11 @@ public final class DomainManager {
                 judge.discard();
                 judge = null;
             }
+            for (UUID id : skandhaWeakened) {
+                Entity e = world.getEntity(id);
+                if (e instanceof LivingEntity le) le.removeStatusEffect(StatusEffects.WEAKNESS);
+            }
+            skandhaWeakened.clear();
             for (UUID id : jumpLocked) {
                 Entity e = world.getEntity(id);
                 if (e instanceof LivingEntity le) lockJump(le, false);
