@@ -1,5 +1,6 @@
 package com.palautog.domainexpansion;
 
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.BundleContentsComponent;
 import net.minecraft.component.type.ContainerComponent;
@@ -29,15 +30,20 @@ import net.minecraft.util.Formatting;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
- * Malevolent Shrine blades. Every pop of the domain gives two single-use swords:
- *  - Dismantle (iron sword): five slashes fly 10 blocks ahead, each hitting like a netherite sword.
- *  - World Cutting Slash (netherite sword): one massive slash that kills anything it touches.
+ * Malevolent Shrine blades. Single-use swords given when the domain is popped:
+ *  - Dismantle (iron sword), every pop: five slashes fly 10 blocks ahead, each hitting like a netherite sword.
+ *  - World Cutting Slash (netherite sword), only on the 3rd pop (and every 3rd pop after it):
+ *    one massive slash that kills anything it touches.
  * They follow the same rules as the Shikigami spawn eggs: single use, deleted on death, never stored in
  * Ender Chests, can be dropped and given to other players, dropped on the ground if the inventory is full.
  */
@@ -46,6 +52,16 @@ public final class ShrineBlades {
 
     private static final String KEY = "shrine_blade";
     private static final float NETHERITE_SWORD_DAMAGE = 8.0f;
+
+    /** World Cutting Slash is given on this pop number. */
+    private static final int WORLD_CUTTING_EVERY = 3;
+    /** true: on the 3rd, 6th, 9th... pop. false: only on the 3rd pop, once. */
+    private static final boolean REPEAT = true;
+
+    private static final Path POP_FILE = FabricLoader.getInstance().getConfigDir()
+            .resolve("domainexpansion_shrine_pops.txt");
+    private static final Map<UUID, Integer> POPS = new HashMap<>();
+    private static boolean popsLoaded;
 
     public enum Blade {
         DISMANTLE("dismantle", "Dismantle", Items.IRON_SWORD, Formatting.RED,
@@ -132,20 +148,67 @@ public final class ShrineBlades {
         return false;
     }
 
-    /** Both blades are handed out on every Malevolent Shrine pop. A full inventory drops them at the player's feet. */
-    public static void onPop(ServerPlayerEntity p, ServerWorld w) {
-        for (Blade b : Blade.values()) {
-            ItemStack s = make(b);
-            p.getInventory().insertStack(s);
-            if (!s.isEmpty()) {
-                ItemEntity drop = new ItemEntity(w, p.getX(), p.getY(), p.getZ(), s);
-                drop.setVelocity(Vec3d.ZERO);
-                drop.setPickupDelay(0);
-                w.spawnEntity(drop);
+    private static void loadPops() {
+        if (popsLoaded) return;
+        popsLoaded = true;
+        try {
+            if (Files.exists(POP_FILE)) {
+                for (String line : Files.readAllLines(POP_FILE)) {
+                    String[] kv = line.split("=");
+                    if (kv.length == 2) POPS.put(UUID.fromString(kv[0].trim()), Integer.parseInt(kv[1].trim()));
+                }
             }
+        } catch (Exception ignored) {
+            // A broken file just restarts everyone's count.
         }
-        p.sendMessage(Text.literal("Malevolent Shrine: you received Dismantle and World Cutting Slash.")
-                .formatted(Formatting.RED, Formatting.BOLD), false);
+    }
+
+    private static void savePops() {
+        try {
+            List<String> lines = new ArrayList<>();
+            for (Map.Entry<UUID, Integer> e : POPS.entrySet()) lines.add(e.getKey() + "=" + e.getValue());
+            Files.write(POP_FILE, lines);
+        } catch (Exception ignored) {
+            // The count stays in memory if the disk write fails.
+        }
+    }
+
+    private static void give(ServerPlayerEntity p, ServerWorld w, Blade b) {
+        ItemStack s = make(b);
+        p.getInventory().insertStack(s);
+        if (!s.isEmpty()) {
+            // Inventory full: drop it on the ground at the player's feet, never delete it.
+            ItemEntity drop = new ItemEntity(w, p.getX(), p.getY(), p.getZ(), s);
+            drop.setVelocity(Vec3d.ZERO);
+            drop.setPickupDelay(0);
+            w.spawnEntity(drop);
+        }
+    }
+
+    /**
+     * Called on every Malevolent Shrine pop. Dismantle is given every time. World Cutting Slash is only
+     * given on the 3rd pop (and every 3rd pop after that when REPEAT is true).
+     */
+    public static void onPop(ServerPlayerEntity p, ServerWorld w) {
+        loadPops();
+        int n = POPS.merge(p.getUuid(), 1, Integer::sum);
+        savePops();
+
+        boolean worldCutting = REPEAT ? n % WORLD_CUTTING_EVERY == 0 : n == WORLD_CUTTING_EVERY;
+        give(p, w, Blade.DISMANTLE);
+        if (worldCutting) give(p, w, Blade.WORLD_CUTTING);
+
+        String msg;
+        if (worldCutting) {
+            msg = "Malevolent Shrine: you received Dismantle and World Cutting Slash.";
+        } else {
+            int next = REPEAT ? (n / WORLD_CUTTING_EVERY + 1) * WORLD_CUTTING_EVERY
+                    : (n < WORLD_CUTTING_EVERY ? WORLD_CUTTING_EVERY : -1);
+            msg = next > 0
+                    ? "Malevolent Shrine: you received Dismantle. World Cutting Slash comes on pop " + next + "."
+                    : "Malevolent Shrine: you received Dismantle.";
+        }
+        p.sendMessage(Text.literal(msg).formatted(Formatting.RED, Formatting.BOLD), false);
     }
 
     /** Dying deletes unused blades, just like unspawned eggs. */
@@ -209,7 +272,8 @@ public final class ShrineBlades {
         return e.isAlive()
                 && !e.getUuid().equals(t.owner)
                 && !(e instanceof ArmorStandEntity)
-                && !e.isSpectator();
+                && !e.isSpectator()
+                && !Shikigami.isOwnedBy(e, t.owner);
     }
 
     private static void dismantleSlash(Task t, double dist) {
