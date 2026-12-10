@@ -66,12 +66,13 @@ public class DomainExpansion implements ModInitializer {
             if (DomainManager.isJudged(player)) return ActionResult.FAIL;
             // Shikigami eggs never run vanilla spawning (e.g. when aimed at water).
             if (Shikigami.isEgg(player.getStackInHand(hand))) return ActionResult.FAIL;
-            if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
-                ItemStack held = player.getStackInHand(hand);
-                if (ShrineBlades.isBlade(held)) {
-                    ShrineBlades.useBlade(sw, sp, held);
-                    return ActionResult.SUCCESS;
+            // Malevolent Shrine blades.
+            ItemStack inHand = player.getStackInHand(hand);
+            if (ShrineBlades.isBlade(inHand)) {
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    ShrineBlades.useBlade(sw, sp, inHand);
                 }
+                return ActionResult.SUCCESS;
             }
             return tryActivate(player, world, hand);
         });
@@ -83,13 +84,6 @@ public class DomainExpansion implements ModInitializer {
             }
 
             ItemStack held = player.getStackInHand(hand);
-
-            if (ShrineBlades.isBlade(held)) {
-                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
-                    ShrineBlades.useBlade(sw, sp, held);
-                }
-                return ActionResult.SUCCESS;
-            }
 
             // Shikigami eggs: summon instead of vanilla spawning. Never on spawners or dispensers.
             if (Shikigami.isEgg(held)) {
@@ -104,6 +98,17 @@ public class DomainExpansion implements ModInitializer {
                 if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
                     Vec3d at = Vec3d.ofBottomCenter(hit.getBlockPos().offset(hit.getSide()));
                     Shikigami.useEgg(sw, sp, held, at);
+                }
+                return ActionResult.SUCCESS;
+            }
+
+            // Malevolent Shrine blades: use on a block too (menus like chests still open).
+            if (ShrineBlades.isBlade(held)) {
+                BlockState bs = world.getBlockState(hit.getBlockPos());
+                boolean menu = bs.createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                if (menu && !player.isSneaking()) return ActionResult.PASS;
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    ShrineBlades.useBlade(sw, sp, held);
                 }
                 return ActionResult.SUCCESS;
             }
@@ -144,7 +149,7 @@ public class DomainExpansion implements ModInitializer {
             if (Shikigami.interceptDeath(entity)) return false;
             if (entity instanceof ServerPlayerEntity p) {
                 Shikigami.clearEggs(p); // unspawned eggs are deleted; summoned Shikigami keep living
-                ShrineBlades.clearBlades(p);
+                ShrineBlades.clearBlades(p); // unused blades are deleted too
                 keepCores(p);           // Domain Cores are kept (cooldown unchanged)
             }
             return true;
@@ -219,10 +224,7 @@ public class DomainExpansion implements ModInitializer {
         }
 
         DomainManager.activate(sw, sp, type);
-
-        if (type == DomainType.MALEVOLENT_SHRINE) {
-            ShrineBlades.onPop(sp, sw);
-        }
+        if (type == DomainType.MALEVOLENT_SHRINE) ShrineBlades.onPop(sp, sw);
 
         // Chimera Shadow Garden also hands out the next Shikigami egg and sets its own cooldown
         // (30 minutes, then 40 minutes from the 11th pop onward).
@@ -324,8 +326,8 @@ public class DomainExpansion implements ModInitializer {
     }
 
     /**
-     * Domain Cores, Shikigami eggs, and Shrine Blades cannot be stored in an Ender Chest,
-     * not even inside shulker boxes or bundles.
+     * Domain Cores and Shikigami eggs cannot be stored in an Ender Chest, not even inside shulker boxes
+     * or bundles. A loose egg is deleted; a core or a container holding either goes back to the player.
      */
     private static void guardEnderChest(ServerPlayerEntity p) {
         Inventory ec = p.getEnderChestInventory();
@@ -342,7 +344,7 @@ public class DomainExpansion implements ModInitializer {
             ItemStack back = s.copy();
             p.getInventory().insertStack(back);
             if (!back.isEmpty()) p.dropItem(back, false);
-            p.sendMessage(Text.literal("Domain Cores, Shikigami eggs, and Shrine blades can't be stored in an Ender Chest.")
+            p.sendMessage(Text.literal("Domain Cores, eggs and Shrine blades can't be stored in an Ender Chest.")
                     .formatted(Formatting.RED), true);
         }
     }
