@@ -576,7 +576,7 @@ public final class DomainManager {
         }
 
         void enforce() {
-            Iterator> it = spots.entrySet().iterator();
+           var it = spots.entrySet().iterator();
             while (it.hasNext()) {
                 Map.Entry<UUID, Vec3d> en = it.next();
                 Entity e = world.getEntity(en.getKey());
