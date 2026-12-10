@@ -78,10 +78,10 @@ public final class Shikigami {
     public enum Kind {
         DIVINE_DOGS("divine_dogs", "Divine Dogs", Items.WOLF_SPAWN_EGG, 2, 300, EntityType.WOLF, Formatting.GRAY),
         GREAT_GUARDIAN("great_guardian", "Great Guardian", Items.ELDER_GUARDIAN_SPAWN_EGG, 1, 180, EntityType.ELDER_GUARDIAN, Formatting.DARK_AQUA),
-        TOAD("toad", "Toad", Items.FROG_SPAWN_EGG, 5, 120, EntityType.FROG, Formatting.GREEN),
+        TOAD("toad", "Toad", Items.FROG_SPAWN_EGG, 30, 120, EntityType.FROG, Formatting.GREEN),
         NUE("nue", "Nue", Items.PHANTOM_SPAWN_EGG, 1, 60, EntityType.PHANTOM, Formatting.YELLOW),
         MAX_CAMEL("max_camel", "Max Camel", Items.CAMEL_HUSK_SPAWN_EGG, 1, 180, EntityType.CAMEL_HUSK, Formatting.GOLD),
-        RABBIT_ESCAPE("rabbit_escape", "Rabbit Escape", Items.RABBIT_SPAWN_EGG, 10, 60, EntityType.RABBIT, Formatting.WHITE),
+        RABBIT_ESCAPE("rabbit_escape", "Rabbit Escape", Items.RABBIT_SPAWN_EGG, 30, 60, EntityType.RABBIT, Formatting.WHITE),
         BREEZEFULL_FUNERAL("breezefull_funeral", "Breezefull Funeral", Items.BREEZE_SPAWN_EGG, 3, 120, EntityType.BREEZE, Formatting.AQUA),
         ROUND_TRADER("round_trader", "Round Trader", Items.WANDERING_TRADER_SPAWN_EGG, 1, 300, EntityType.WANDERING_TRADER, Formatting.BLUE),
         BILLYBERT("billybert", "Billybert", Items.SLIME_SPAWN_EGG, 5, 10, EntityType.SLIME, Formatting.LIGHT_PURPLE),
@@ -209,6 +209,12 @@ public final class Shikigami {
 
     public static boolean isEgg(ItemStack s) {
         return eggKind(s) != null;
+    }
+
+    /** True if this entity is a Shikigami summoned by the given player. */
+    public static boolean isOwnedBy(Entity e, UUID owner) {
+        Summon s = SUMMONS.get(e.getUuid());
+        return s != null && s.owner.equals(owner);
     }
 
     /** True if the stack is an egg, or holds one inside a shulker box or bundle (any depth). */
