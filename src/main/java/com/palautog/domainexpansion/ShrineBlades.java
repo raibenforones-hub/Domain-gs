@@ -3,6 +3,7 @@ package com.palautog.domainexpansion;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.BundleContentsComponent;
+import net.minecraft.component.type.ConsumableComponent;
 import net.minecraft.component.type.ContainerComponent;
 import net.minecraft.component.type.LoreComponent;
 import net.minecraft.component.type.NbtComponent;
@@ -15,6 +16,7 @@ import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.item.consume.UseAction;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.screen.CraftingScreenHandler;
@@ -27,6 +29,7 @@ import net.minecraft.sound.SoundCategory;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
+import net.minecraft.util.Hand;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 
@@ -39,23 +42,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Malevolent Shrine blades. Single-use swords given when the domain is popped:
- *  - Dismantle (iron sword), every pop: five slashes fly 10 blocks ahead, each hitting like a netherite sword.
- *  - World Cutting Slash (netherite sword), only on the 3rd pop (and every 3rd pop after it):
- *    one massive slash that kills anything it touches.
- * They follow the same rules as the Shikigami spawn eggs: single use, deleted on death, never stored in
- * Ender Chests, can be dropped and given to other players, dropped on the ground if the inventory is full.
- */
 public final class ShrineBlades {
     private ShrineBlades() {}
 
     private static final String KEY = "shrine_blade";
     private static final float NETHERITE_SWORD_DAMAGE = 8.0f;
 
+    /** 30 seconds = 600 ticks at 20 TPS. */
+    public static final int WORLD_CUTTING_CHARGE_TICKS = 600;
+
     /** World Cutting Slash is given on this pop number. */
     private static final int WORLD_CUTTING_EVERY = 3;
-    /** true: on the 3rd, 6th, 9th... pop. false: only on the 3rd pop, once. */
     private static final boolean REPEAT = true;
 
     private static final Path POP_FILE = FabricLoader.getInstance().getConfigDir()
@@ -63,11 +60,14 @@ public final class ShrineBlades {
     private static final Map<UUID, Integer> POPS = new HashMap<>();
     private static boolean popsLoaded;
 
+    /** Tracks players currently charging World Cutting Slash (player UUID -> ticks held). */
+    private static final Map<UUID, Integer> CHARGING_WCS = new HashMap<>();
+
     public enum Blade {
         DISMANTLE("dismantle", "Dismantle", Items.IRON_SWORD, Formatting.RED,
                 "Right-click: five slashes fly 10 blocks ahead."),
         WORLD_CUTTING("world_cutting", "World Cutting Slash", Items.NETHERITE_SWORD, Formatting.DARK_RED,
-                "Right-click: one massive slash that kills anything.");
+                "Hold right-click for 30s: massive slash that kills anything (breaks if hit!).");
 
         final String id;
         final String display;
@@ -117,6 +117,15 @@ public final class ShrineBlades {
                 Text.literal("Single use. Lost on death. Can't enter Ender Chests.")
                         .styled(st -> st.withColor(Formatting.DARK_GRAY).withItalic(false)))));
         s.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
+
+        if (b == Blade.WORLD_CUTTING) {
+            s.set(DataComponentTypes.CONSUMABLE, ConsumableComponent.builder()
+                    .consumeSeconds(30.0f)
+                    .useAction(UseAction.BOW)
+                    .consumeParticles(false)
+                    .build());
+        }
+
         return s;
     }
 
@@ -133,7 +142,10 @@ public final class ShrineBlades {
         return kindOf(s) != null;
     }
 
-    /** True if the stack is a blade, or holds one inside a shulker box or bundle (any depth). */
+    public static boolean isWorldCuttingSlash(ItemStack s) {
+        return kindOf(s) == Blade.WORLD_CUTTING;
+    }
+
     public static boolean holdsBlade(ItemStack s) {
         if (s == null || s.isEmpty()) return false;
         if (isBlade(s)) return true;
@@ -159,7 +171,6 @@ public final class ShrineBlades {
                 }
             }
         } catch (Exception ignored) {
-            // A broken file just restarts everyone's count.
         }
     }
 
@@ -169,7 +180,6 @@ public final class ShrineBlades {
             for (Map.Entry<UUID, Integer> e : POPS.entrySet()) lines.add(e.getKey() + "=" + e.getValue());
             Files.write(POP_FILE, lines);
         } catch (Exception ignored) {
-            // The count stays in memory if the disk write fails.
         }
     }
 
@@ -177,7 +187,6 @@ public final class ShrineBlades {
         ItemStack s = make(b);
         p.getInventory().insertStack(s);
         if (!s.isEmpty()) {
-            // Inventory full: drop it on the ground at the player's feet, never delete it.
             ItemEntity drop = new ItemEntity(w, p.getX(), p.getY(), p.getZ(), s);
             drop.setVelocity(Vec3d.ZERO);
             drop.setPickupDelay(0);
@@ -185,10 +194,6 @@ public final class ShrineBlades {
         }
     }
 
-    /**
-     * Called on every Malevolent Shrine pop. Dismantle is given every time. World Cutting Slash is only
-     * given on the 3rd pop (and every 3rd pop after that when REPEAT is true).
-     */
     public static void onPop(ServerPlayerEntity p, ServerWorld w) {
         loadPops();
         int n = POPS.merge(p.getUuid(), 1, Integer::sum);
@@ -211,8 +216,8 @@ public final class ShrineBlades {
         p.sendMessage(Text.literal(msg).formatted(Formatting.RED, Formatting.BOLD), false);
     }
 
-    /** Dying deletes unused blades, just like unspawned eggs. */
     public static void clearBlades(ServerPlayerEntity p) {
+        CHARGING_WCS.remove(p.getUuid());
         PlayerInventory inv = p.getInventory();
         for (int i = 0; i < inv.size(); i++) {
             if (isBlade(inv.getStack(i))) inv.setStack(i, ItemStack.EMPTY);
@@ -225,9 +230,43 @@ public final class ShrineBlades {
         }
     }
 
-    // ------------------------------------------------------------------ use
+    // ------------------------------------------------------------------ use & charge
 
-    /** Right-click with a blade: starts the slash and uses the item up (single use, even in creative). */
+    public static void startWorldCuttingCharge(PlayerEntity player, Hand hand) {
+        player.setCurrentHand(hand);
+        if (player instanceof ServerPlayerEntity sp) {
+            CHARGING_WCS.putIfAbsent(sp.getUuid(), 0);
+        }
+    }
+
+    public static void onPlayerDamaged(ServerPlayerEntity player, float damageTaken) {
+        if (damageTaken <= 0f) return;
+        UUID id = player.getUuid();
+        boolean wasCharging = CHARGING_WCS.remove(id) != null;
+        ItemStack active = player.getActiveItem();
+
+        if (wasCharging || (player.isUsingItem() && isWorldCuttingSlash(active))) {
+            Hand hand = player.getActiveHand();
+            player.stopUsingItem();
+            if (isWorldCuttingSlash(player.getStackInHand(hand))) {
+                player.setStackInHand(hand, ItemStack.EMPTY);
+            } else if (isWorldCuttingSlash(player.getMainHandStack())) {
+                player.setStackInHand(Hand.MAIN_HAND, ItemStack.EMPTY);
+            } else if (isWorldCuttingSlash(player.getOffHandStack())) {
+                player.setStackInHand(Hand.OFF_HAND, ItemStack.EMPTY);
+            }
+
+            ServerWorld w = (ServerWorld) player.getEntityWorld();
+            w.playSound(null, player.getBlockPos(), SoundEvents.ENTITY_ITEM_BREAK.value(),
+                    SoundCategory.PLAYERS, 1.5f, 0.7f);
+            w.spawnParticles(ParticleTypes.LARGE_SMOKE,
+                    player.getX(), player.getBodyY(0.5), player.getZ(),
+                    25, 0.4, 0.5, 0.4, 0.05);
+            player.sendMessage(Text.literal("Hit! World Cutting Slash shattered!")
+                    .formatted(Formatting.RED, Formatting.BOLD), true);
+        }
+    }
+
     public static void useBlade(ServerWorld w, ServerPlayerEntity p, ItemStack stack) {
         Blade b = kindOf(stack);
         if (b == null) return;
@@ -241,9 +280,11 @@ public final class ShrineBlades {
         stack.decrement(1);
     }
 
-    // ------------------------------------------------------------------ slashes
+    // ------------------------------------------------------------------ slashes & tick
 
     public static void tick(MinecraftServer server) {
+        tickWorldCuttingCharge(server);
+
         if (TASKS.isEmpty()) return;
         Iterator<Task> it = TASKS.iterator();
         while (it.hasNext()) {
@@ -251,17 +292,56 @@ public final class ShrineBlades {
         }
     }
 
+    private static void tickWorldCuttingCharge(MinecraftServer server) {
+        for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
+            UUID id = p.getUuid();
+            if (p.isUsingItem() && isWorldCuttingSlash(p.getActiveItem())) {
+                int ticks = CHARGING_WCS.getOrDefault(id, 0) + 1;
+                CHARGING_WCS.put(id, ticks);
+
+                int percent = Math.min(100, (ticks * 100) / WORLD_CUTTING_CHARGE_TICKS);
+                float secondsLeft = Math.max(0f, (WORLD_CUTTING_CHARGE_TICKS - ticks) / 20.0f);
+                p.sendMessage(
+                        Text.literal(String.format("Charging World Cutting Slash: %d%% (%.1fs)", percent, secondsLeft))
+                                .formatted(Formatting.DARK_RED, Formatting.BOLD),
+                        true
+                );
+
+                if (ticks % 20 == 0) {
+                    ServerWorld w = (ServerWorld) p.getEntityWorld();
+                    float pitch = 0.6f + (ticks / (float) WORLD_CUTTING_CHARGE_TICKS) * 1.2f;
+                    w.playSound(null, p.getBlockPos(), SoundEvents.BLOCK_RESPAWN_ANCHOR_CHARGE,
+                            SoundCategory.PLAYERS, 0.8f, pitch);
+                    w.spawnParticles(ParticleTypes.ENCHANTED_HIT,
+                            p.getX(), p.getBodyY(0.5), p.getZ(),
+                            12, 0.5, 0.6, 0.5, 0.1);
+                }
+
+                if (ticks >= WORLD_CUTTING_CHARGE_TICKS) {
+                    CHARGING_WCS.remove(id);
+                    Hand hand = p.getActiveHand();
+                    ItemStack active = p.getStackInHand(hand);
+                    p.stopUsingItem();
+                    ServerWorld w = (ServerWorld) p.getEntityWorld();
+                    useBlade(w, p, active);
+                }
+            } else {
+                CHARGING_WCS.remove(id);
+            }
+        }
+
+        CHARGING_WCS.keySet().removeIf(uuid -> server.getPlayerManager().getPlayer(uuid) == null);
+    }
+
     private static boolean step(Task t) {
         t.age++;
         if (t.blade == Blade.DISMANTLE) {
-            // Five slashes, 2 blocks apart, one every 2 ticks: 2, 4, 6, 8 and 10 blocks ahead.
             if (t.age % 2 == 1) {
                 int i = (t.age - 1) / 2;
                 if (i < 5) dismantleSlash(t, 2.0 + 2.0 * i);
             }
             return t.age < 10;
         }
-        // World Cutting Slash: one huge wall of cut sweeps forward 3 blocks per tick, up to 50 blocks.
         double d = 2.0 + 3.0 * t.age;
         if (d > 50.0) return false;
         worldCut(t, d);
@@ -301,7 +381,6 @@ public final class ShrineBlades {
         right = right.normalize();
         Vec3d up = right.crossProduct(t.dir).normalize();
 
-        // The slash is a wall 32 blocks wide and 16 blocks tall.
         for (int lat = -16; lat <= 16; lat += 2) {
             Vec3d q = p.add(right.multiply(lat));
             w.spawnParticles(ParticleTypes.SWEEP_ATTACK, q.x, q.y, q.z, 1, 0.2, 0.2, 0.2, 0);
@@ -322,7 +401,6 @@ public final class ShrineBlades {
         }
     }
 
-    /** Kills even invulnerable and creative-mode targets. Anything that survives the damage is removed. */
     private static void kill(ServerWorld w, LivingEntity e) {
         w.spawnParticles(ParticleTypes.CRIT, e.getX(), e.getBodyY(0.5), e.getZ(), 20, 0.4, 0.6, 0.4, 0.3);
         e.damage(w, w.getDamageSources().genericKill(), Float.MAX_VALUE);
