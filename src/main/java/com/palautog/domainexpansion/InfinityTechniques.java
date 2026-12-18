@@ -45,13 +45,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Limitless / Infinity techniques granted when activating Infinite Void:
- *  - 1st pop: Lapsed Blue (Blue Dye) - 10s attraction + repulsion singularity that traps targets.
- *  - 2nd pop: Reversal Red (Red Dye) - massive non-destructive explosion dealing heavy blast damage.
- *  - 3rd pop: Hollow Purple (Purple Dye) - 15s Blue+Red convergence animation followed by a massive
- *    destructive purple sphere that destroys blocks in its path and deals heavy (non-oneshot) damage.
- */
 public final class InfinityTechniques {
     private InfinityTechniques() {}
 
@@ -98,7 +91,7 @@ public final class InfinityTechniques {
         Vec3d pos;
         Vec3d dir;
         int age;
-        boolean fired; // used by Hollow Purple after the 15s convergence animation
+        boolean fired;
 
         Task(ServerWorld world, UUID owner, Technique tech, Vec3d pos, Vec3d dir) {
             this.world = world;
@@ -139,7 +132,6 @@ public final class InfinityTechniques {
         return kindOf(s) != null;
     }
 
-    /** True if the stack is an Infinity technique item, or holds one inside a shulker box or bundle. */
     public static boolean holdsTechnique(ItemStack s) {
         if (s == null || s.isEmpty()) return false;
         if (isTechnique(s)) return true;
@@ -188,12 +180,6 @@ public final class InfinityTechniques {
         }
     }
 
-    /**
-     * Called every time Infinite Void is activated:
-     *  - Pop 1 (and 4, 7...): Lapsed Blue
-     *  - Pop 2 (and 5, 8...): Reversal Red
-     *  - Pop 3 (and 6, 9...): Hollow Purple
-     */
     public static void onVoidPop(ServerPlayerEntity p, ServerWorld w) {
         loadPops();
         int n = POPS.merge(p.getUuid(), 1, Integer::sum);
@@ -211,7 +197,6 @@ public final class InfinityTechniques {
                 .formatted(granted.color, Formatting.BOLD), false);
     }
 
-    /** Dying deletes unused Infinity technique items. */
     public static void clearTechniques(ServerPlayerEntity p) {
         PlayerInventory inv = p.getInventory();
         for (int i = 0; i < inv.size(); i++) {
@@ -288,7 +273,6 @@ public final class InfinityTechniques {
         ServerWorld w = t.world;
         int maxTicks = 200; // 10 seconds
 
-        // Swirling blue gravitational core particles
         for (int i = 0; i < 16; i++) {
             double angle = (t.age * 0.35) + (i * Math.PI * 2 / 16.0);
             double radius = 1.2 + Math.sin(t.age * 0.25 + i) * 0.5;
@@ -305,7 +289,6 @@ public final class InfinityTechniques {
                     SoundCategory.PLAYERS, 1.0f, 1.5f);
         }
 
-        // Simultaneous attraction + repulsion trap within 9 blocks
         double pullRadius = 9.0;
         Box box = new Box(t.pos.x - pullRadius, t.pos.y - pullRadius, t.pos.z - pullRadius,
                 t.pos.x + pullRadius, t.pos.y + pullRadius, t.pos.z + pullRadius);
@@ -320,19 +303,16 @@ public final class InfinityTechniques {
             if (dist > pullRadius) continue;
 
             if (dist > 1.35) {
-                // Strong attraction pulling targets into the singularity
                 Vec3d pull = toCenter.normalize().multiply(0.55);
                 e.setVelocity(e.getVelocity().multiply(0.4).add(pull));
             } else {
-                // At the core: rapid push-and-pull oscillation so they violently jitter/get stuck
                 Vec3d repelDir = dist > 0.05 ? toCenter.normalize().negate() : new Vec3d(0, 1, 0);
                 double sign = (t.age % 2 == 0) ? 1.0 : -0.95;
                 e.setVelocity(repelDir.multiply(0.85 * sign).add(0, 0.12, 0));
             }
-            e.velocityModified = true;
+            e.velocityDirty = true;
             e.fallDistance = 0f;
 
-            // Light crushing ticks every second
             if (t.age % 20 == 0) {
                 e.damage(w, src, 2.0f);
             }
@@ -368,7 +348,6 @@ public final class InfinityTechniques {
         ServerWorld w = t.world;
         Vec3d c = t.pos;
 
-        // Visual & audio explosion WITHOUT breaking any blocks
         w.playSound(null, BlockPos.ofFloored(c), SoundEvents.ENTITY_GENERIC_EXPLODE.value(),
                 SoundCategory.PLAYERS, 3.0f, 0.65f);
         w.spawnParticles(ParticleTypes.EXPLOSION_EMITTER, c.x, c.y, c.z, 4, 1.5, 1.5, 1.5, 0);
@@ -390,7 +369,7 @@ public final class InfinityTechniques {
 
             Vec3d knock = (dist > 0.05 ? delta.normalize() : new Vec3d(0, 1, 0)).multiply(2.4 * falloff);
             e.setVelocity(e.getVelocity().add(knock.x, Math.max(0.6, knock.y + 0.5), knock.z));
-            e.velocityModified = true;
+            e.velocityDirty = true;
         }
     }
 
@@ -400,7 +379,6 @@ public final class InfinityTechniques {
         ServerWorld w = t.world;
         int chargeTicks = 300; // 15 seconds
 
-        // Phase 1: 15-second Blue + Red convergence animation in front of the caster
         if (!t.fired) {
             PlayerEntity caster = w.getPlayerByUuid(t.owner);
             if (caster == null || !caster.isAlive()) return false;
@@ -415,7 +393,7 @@ public final class InfinityTechniques {
             Vec3d up = right.crossProduct(t.dir).normalize();
 
             double progress = Math.min(1.0, t.age / (double) chargeTicks);
-            double separation = 3.2 * (1.0 - progress); // Slowly merges from 3.2 blocks apart to 0
+            double separation = 3.2 * (1.0 - progress);
             double orbitAngle = t.age * 0.18;
 
             Vec3d offset = right.multiply(Math.cos(orbitAngle) * separation)
@@ -424,11 +402,9 @@ public final class InfinityTechniques {
             Vec3d bluePos = anchor.add(offset);
             Vec3d redPos = anchor.subtract(offset);
 
-            // Render Blue & Red spheres spiraling together
             spawnSphere(w, BLUE_DUST, bluePos, 0.75, 14);
             spawnSphere(w, RED_DUST, redPos, 0.75, 14);
 
-            // Once almost merged (last 2.5 seconds), purple sparks erupt at the center
             if (progress > 0.82) {
                 spawnSphere(w, PURPLE_DUST, anchor, 1.1 * (progress - 0.8) * 5.0, 18);
                 w.spawnParticles(ParticleTypes.END_ROD, anchor.x, anchor.y, anchor.z, 4, 0.5, 0.5, 0.5, 0.05);
@@ -454,22 +430,19 @@ public final class InfinityTechniques {
                         SoundCategory.PLAYERS, 3.0f, 0.55f);
                 w.playSound(null, caster.getBlockPos(), SoundEvents.ENTITY_LIGHTNING_BOLT_THUNDER,
                         SoundCategory.PLAYERS, 2.5f, 0.7f);
-                w.spawnParticles(ParticleTypes.FLASH, anchor.x, anchor.y, anchor.z, 2, 0, 0, 0, 0);
+                w.spawnParticles(ParticleTypes.END_ROD, anchor.x, anchor.y, anchor.z, 40, 1.0, 1.0, 1.0, 0.25);
             }
             return true;
         }
 
-        // Phase 2: Spherical Hollow Purple projectile that destroys blocks & deals heavy (non-oneshot) damage
         double speed = 1.6;
         t.pos = t.pos.add(t.dir.multiply(speed));
         double sphereRadius = 3.2;
 
-        // Dense spherical purple particle shell + core
         spawnSphere(w, PURPLE_DUST, t.pos, sphereRadius, 48);
-        w.spawnParticles(ParticleTypes.DRAGON_BREATH, t.pos.x, t.pos.y, t.pos.z, 25, 1.6, 1.6, 1.6, 0.04);
+        w.spawnParticles(ParticleTypes.WITCH, t.pos.x, t.pos.y, t.pos.z, 25, 1.6, 1.6, 1.6, 0.04);
         w.spawnParticles(ParticleTypes.PORTAL, t.pos.x, t.pos.y, t.pos.z, 30, 2.0, 2.0, 2.0, 0.2);
 
-        // Destroy every breakable block inside the sphere
         int rCeil = (int) Math.ceil(sphereRadius);
         BlockPos centerBp = BlockPos.ofFloored(t.pos);
         for (int dx = -rCeil; dx <= rCeil; dx++) {
@@ -479,28 +452,25 @@ public final class InfinityTechniques {
                     BlockPos bp = centerBp.add(dx, dy, dz);
                     if (w.isOutOfHeightLimit(bp)) continue;
                     BlockState state = w.getBlockState(bp);
-                    if (state.isAir() || state.getHardness(w, bp) < 0) continue; // keep bedrock/unbreakable
+                    if (state.isAir() || state.getHardness(w, bp) < 0) continue;
                     w.setBlockState(bp, Blocks.AIR.getDefaultState(), Block.NOTIFY_LISTENERS);
                 }
             }
         }
 
-        // Damage entities in its path: high damage (18.0f = 9 hearts), enough to devastate but not one-shot a full-HP player
         PlayerEntity owner = w.getPlayerByUuid(t.owner);
         DamageSource src = owner != null ? w.getDamageSources().indirectMagic(owner, owner) : w.getDamageSources().magic();
 
         Box box = new Box(t.pos.x - sphereRadius, t.pos.y - sphereRadius, t.pos.z - sphereRadius,
                 t.pos.x + sphereRadius, t.pos.y + sphereRadius, t.pos.z + sphereRadius);
         for (LivingEntity e : w.getEntitiesByClass(LivingEntity.class, box, ent -> validTarget(t, ent))) {
-            // Only hit once every 10 ticks so it doesn't multi-tick one-shot a player
             if (e.hurtTime <= 0) {
                 e.damage(w, src, 18.0f);
                 e.setVelocity(t.dir.multiply(1.5).add(0, 0.4, 0));
-                e.velocityModified = true;
+                e.velocityDirty = true;
             }
         }
 
-        // Travels up to 48 blocks (30 ticks at 1.6 blocks/tick)
         return t.age < 30;
     }
 
