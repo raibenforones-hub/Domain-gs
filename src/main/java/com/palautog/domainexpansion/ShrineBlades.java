@@ -42,6 +42,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+/**
+ * Malevolent Shrine blades. Single-use swords given when the domain is popped:
+ *  - Dismantle (iron sword), every pop: five slashes fly 10 blocks ahead, each hitting like a netherite sword.
+ *  - World Cutting Slash (netherite sword), only on the 3rd pop (and every 3rd pop after it):
+ *    hold right-click for 30 seconds to automatically unleash one massive slash that kills anything it touches;
+ *    getting hit while charging destroys the sword.
+ */
 public final class ShrineBlades {
     private ShrineBlades() {}
 
@@ -119,8 +126,10 @@ public final class ShrineBlades {
         s.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
 
         if (b == Blade.WORLD_CUTTING) {
+            // High consumeSeconds keeps the bow pull-back animation active past 30s so
+            // tickWorldCuttingCharge fires the slash automatically at 100% (600 ticks).
             s.set(DataComponentTypes.CONSUMABLE, ConsumableComponent.builder()
-                    .consumeSeconds(30.0f)
+                    .consumeSeconds(999.0f)
                     .useAction(UseAction.BOW)
                     .consumeParticles(false)
                     .build());
@@ -317,6 +326,7 @@ public final class ShrineBlades {
                             12, 0.5, 0.6, 0.5, 0.1);
                 }
 
+                // Automatically unleashes the slash the moment it hits 100% (600 ticks / 30 seconds).
                 if (ticks >= WORLD_CUTTING_CHARGE_TICKS) {
                     CHARGING_WCS.remove(id);
                     Hand hand = p.getActiveHand();
