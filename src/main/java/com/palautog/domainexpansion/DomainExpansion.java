@@ -68,12 +68,8 @@ public class DomainExpansion implements ModInitializer {
             if (Shikigami.isEgg(player.getStackInHand(hand))) return ActionResult.FAIL;
             ItemStack inHand = player.getStackInHand(hand);
 
-            // Malevolent Shrine blades.
+            // Malevolent Shrine blades (instant activation on right-click).
             if (ShrineBlades.isBlade(inHand)) {
-                if (ShrineBlades.isWorldCuttingSlash(inHand)) {
-                    ShrineBlades.startWorldCuttingCharge(player, hand);
-                    return ActionResult.CONSUME;
-                }
                 if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
                     ShrineBlades.useBlade(sw, sp, inHand);
                 }
@@ -121,10 +117,6 @@ public class DomainExpansion implements ModInitializer {
                 BlockState bs = world.getBlockState(hit.getBlockPos());
                 boolean menu = bs.createScreenHandlerFactory(world, hit.getBlockPos()) != null;
                 if (menu && !player.isSneaking()) return ActionResult.PASS;
-                if (ShrineBlades.isWorldCuttingSlash(held)) {
-                    ShrineBlades.startWorldCuttingCharge(player, hand);
-                    return ActionResult.CONSUME;
-                }
                 if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
                     ShrineBlades.useBlade(sw, sp, held);
                 }
@@ -179,13 +171,6 @@ public class DomainExpansion implements ModInitializer {
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
                 !(DomainManager.isJudged(entity)
                         || (source.getAttacker() != null && DomainManager.isJudged(source.getAttacker()))));
-
-        // Shatter World Cutting Slash if the player gets hit while charging it.
-        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
-            if (entity instanceof ServerPlayerEntity sp) {
-                ShrineBlades.onPlayerDamaged(sp, damageTaken);
-            }
-        });
 
         ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
             // Shikigami never drop items or XP.
