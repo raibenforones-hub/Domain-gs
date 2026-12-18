@@ -66,14 +66,28 @@ public class DomainExpansion implements ModInitializer {
             if (DomainManager.isJudged(player)) return ActionResult.FAIL;
             // Shikigami eggs never run vanilla spawning (e.g. when aimed at water).
             if (Shikigami.isEgg(player.getStackInHand(hand))) return ActionResult.FAIL;
-            // Malevolent Shrine blades.
             ItemStack inHand = player.getStackInHand(hand);
+
+            // Malevolent Shrine blades.
             if (ShrineBlades.isBlade(inHand)) {
+                if (ShrineBlades.isWorldCuttingSlash(inHand)) {
+                    ShrineBlades.startWorldCuttingCharge(player, hand);
+                    return ActionResult.CONSUME;
+                }
                 if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
                     ShrineBlades.useBlade(sw, sp, inHand);
                 }
                 return ActionResult.SUCCESS;
             }
+
+            // Infinite Void techniques (Lapsed Blue, Reversal Red, Hollow Purple).
+            if (InfinityTechniques.isTechnique(inHand)) {
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    InfinityTechniques.useTechnique(sw, sp, inHand);
+                }
+                return ActionResult.SUCCESS;
+            }
+
             return tryActivate(player, world, hand);
         });
 
@@ -107,8 +121,23 @@ public class DomainExpansion implements ModInitializer {
                 BlockState bs = world.getBlockState(hit.getBlockPos());
                 boolean menu = bs.createScreenHandlerFactory(world, hit.getBlockPos()) != null;
                 if (menu && !player.isSneaking()) return ActionResult.PASS;
+                if (ShrineBlades.isWorldCuttingSlash(held)) {
+                    ShrineBlades.startWorldCuttingCharge(player, hand);
+                    return ActionResult.CONSUME;
+                }
                 if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
                     ShrineBlades.useBlade(sw, sp, held);
+                }
+                return ActionResult.SUCCESS;
+            }
+
+            // Infinite Void techniques: use on a block too (menus like chests still open, never dye sheep/signs).
+            if (InfinityTechniques.isTechnique(held)) {
+                BlockState bs = world.getBlockState(hit.getBlockPos());
+                boolean menu = bs.createScreenHandlerFactory(world, hit.getBlockPos()) != null;
+                if (menu && !player.isSneaking()) return ActionResult.PASS;
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    InfinityTechniques.useTechnique(sw, sp, held);
                 }
                 return ActionResult.SUCCESS;
             }
@@ -131,6 +160,13 @@ public class DomainExpansion implements ModInitializer {
                 DomainManager.isJudged(player) ? ActionResult.FAIL : ActionResult.PASS);
         UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
             if (DomainManager.isJudged(player)) return ActionResult.FAIL;
+            // Prevent dyeing sheep/collars with Infinity technique dyes.
+            if (InfinityTechniques.isTechnique(player.getStackInHand(hand))) {
+                if (world instanceof ServerWorld sw && player instanceof ServerPlayerEntity sp) {
+                    InfinityTechniques.useTechnique(sw, sp, player.getStackInHand(hand));
+                }
+                return ActionResult.SUCCESS;
+            }
             // Right-click your own Nue to ride it.
             if (world instanceof ServerWorld && player instanceof ServerPlayerEntity sp
                     && Shikigami.tryRide(sp, entity)) {
@@ -144,13 +180,21 @@ public class DomainExpansion implements ModInitializer {
                 !(DomainManager.isJudged(entity)
                         || (source.getAttacker() != null && DomainManager.isJudged(source.getAttacker()))));
 
+        // Shatter World Cutting Slash if the player gets hit while charging it.
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
+            if (entity instanceof ServerPlayerEntity sp) {
+                ShrineBlades.onPlayerDamaged(sp, damageTaken);
+            }
+        });
+
         ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> {
             // Shikigami never drop items or XP.
             if (Shikigami.interceptDeath(entity)) return false;
             if (entity instanceof ServerPlayerEntity p) {
-                Shikigami.clearEggs(p); // unspawned eggs are deleted; summoned Shikigami keep living
-                ShrineBlades.clearBlades(p); // unused blades are deleted too
-                keepCores(p);           // Domain Cores are kept (cooldown unchanged)
+                Shikigami.clearEggs(p);                 // unspawned eggs are deleted
+                ShrineBlades.clearBlades(p);            // unused blades are deleted
+                InfinityTechniques.clearTechniques(p);  // unused Infinity techniques are deleted
+                keepCores(p);                           // Domain Cores are kept (cooldown unchanged)
             }
             return true;
         });
@@ -185,6 +229,7 @@ public class DomainExpansion implements ModInitializer {
             DomainManager.tick(server);
             Shikigami.tick(server);
             ShrineBlades.tick(server);
+            InfinityTechniques.tick(server);
             guardMace(server);
             for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
                 if (!p.isAlive()) continue;
@@ -225,6 +270,7 @@ public class DomainExpansion implements ModInitializer {
 
         DomainManager.activate(sw, sp, type);
         if (type == DomainType.MALEVOLENT_SHRINE) ShrineBlades.onPop(sp, sw);
+        if (type == DomainType.INFINITE_VOID) InfinityTechniques.onVoidPop(sp, sw);
 
         // Chimera Shadow Garden also hands out the next Shikigami egg and sets its own cooldown
         // (30 minutes, then 40 minutes from the 11th pop onward).
@@ -326,25 +372,26 @@ public class DomainExpansion implements ModInitializer {
     }
 
     /**
-     * Domain Cores and Shikigami eggs cannot be stored in an Ender Chest, not even inside shulker boxes
-     * or bundles. A loose egg is deleted; a core or a container holding either goes back to the player.
+     * Domain Cores, Shikigami eggs, Shrine blades, and Infinity techniques cannot be stored in an
+     * Ender Chest, not even inside shulker boxes or bundles.
      */
     private static void guardEnderChest(ServerPlayerEntity p) {
         Inventory ec = p.getEnderChestInventory();
         for (int i = 0; i < ec.size(); i++) {
             ItemStack s = ec.getStack(i);
-            if (Shikigami.isEgg(s) || ShrineBlades.isBlade(s)) {
+            if (Shikigami.isEgg(s) || ShrineBlades.isBlade(s) || InfinityTechniques.isTechnique(s)) {
                 ec.setStack(i, ItemStack.EMPTY);
-                p.sendMessage(Text.literal("Shikigami eggs and Shrine blades can't be stored in an Ender Chest.")
+                p.sendMessage(Text.literal("Domain items can't be stored in an Ender Chest.")
                         .formatted(Formatting.RED), true);
                 continue;
             }
-            if (!holdsCore(s) && !Shikigami.holdsEgg(s) && !ShrineBlades.holdsBlade(s)) continue;
+            if (!holdsCore(s) && !Shikigami.holdsEgg(s) && !ShrineBlades.holdsBlade(s)
+                    && !InfinityTechniques.holdsTechnique(s)) continue;
             ec.setStack(i, ItemStack.EMPTY);
             ItemStack back = s.copy();
             p.getInventory().insertStack(back);
             if (!back.isEmpty()) p.dropItem(back, false);
-            p.sendMessage(Text.literal("Domain Cores, eggs and Shrine blades can't be stored in an Ender Chest.")
+            p.sendMessage(Text.literal("Domain Cores and special items can't be stored in an Ender Chest.")
                     .formatted(Formatting.RED), true);
         }
     }
